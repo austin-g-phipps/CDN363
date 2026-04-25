@@ -1,0 +1,70 @@
+services:
+
+  # ─── ORIGIN SERVER (Primary / Master) ───────────────────────────────────────
+  origin:
+    image: postgres:16-alpine
+    container_name: cdn-origin
+    environment:
+      POSTGRES_USER: admin
+      POSTGRES_PASSWORD: yourpassword
+      POSTGRES_DB: movie_cdn
+    ports:
+      - "5433:5432"
+    volumes:
+      - origin-data:/var/lib/postgresql/data
+      - ./init.sql:/docker-entrypoint-initdb.d/init.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U admin -d movie_cdn"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ─── EDGE NODE 1 (Simulated US-West region) ──────────────────────────────────
+  node1:
+    image: postgres:16-alpine
+    container_name: cdn-node1
+    environment:
+      POSTGRES_USER: admin
+      POSTGRES_PASSWORD: yourpassword
+      POSTGRES_DB: movie_cdn
+    ports:
+      - "5434:5432"
+    volumes:
+      - node1-data:/var/lib/postgresql/data
+      - ./init.sql:/docker-entrypoint-initdb.d/init.sql
+    depends_on:
+      origin:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U admin -d movie_cdn"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ─── EDGE NODE 2 (Simulated US-East region) ──────────────────────────────────
+  node2:
+    image: postgres:16-alpine
+    container_name: cdn-node2
+    environment:
+      POSTGRES_USER: admin
+      POSTGRES_PASSWORD: yourpassword
+      POSTGRES_DB: movie_cdn
+    ports:
+      - "5435:5432"
+    volumes:
+      - node2-data:/var/lib/postgresql/data
+      - ./init.sql:/docker-entrypoint-initdb.d/init.sql
+    depends_on:
+      origin:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U admin -d movie_cdn"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+# ─── NAMED VOLUMES (one per node) ────────────────────────────────────────────
+volumes:
+  origin-data:
+  node1-data:
+  node2-data:
