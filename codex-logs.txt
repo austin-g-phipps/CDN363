@@ -1,0 +1,56 @@
+Codex Change Summary
+--------------------
+1. Replaced the old database dump in init.sql with a clean schema for HLS-based video streaming.
+2. Kept the existing regions, users, and access_logs structure, and added chunk_index to access_logs.
+3. Updated movies to store manifest metadata instead of a single raw file path.
+4. Added resolutions, chunks, and expanded cache_nodes tables for CDN-style metadata.
+5. Updated docker-compose.yml to add the FastAPI service on port 8000.
+6. Added a shared Docker volume named video-storage for raw videos and HLS chunk files.
+7. Mounted video-storage into origin and read-only into both edge-node containers.
+8. Created a Python FastAPI app that uploads videos, runs ffmpeg, generates HLS playlists/chunks, and saves metadata in PostgreSQL.
+9. Added endpoints for upload, movie listing, master manifest, per-resolution playlists, and chunk streaming.
+10. Added a simple browser UI with HLS.js so uploaded movies can be played from http://localhost:8000.
+11. Rewrote README.md with setup, upload, playback, DataGrip, and teammate sync instructions.
+
+How to Test the Mini CDN
+------------------------
+1. Open a terminal in the project folder.
+
+2. If you already ran an older version of the project, reset the containers and volumes:
+   docker-compose down -v
+
+3. Build and start the full stack:
+   docker-compose up -d --build
+
+4. Confirm the containers are running:
+   docker ps
+
+5. Upload a local video file:
+   curl -X POST http://localhost:8000/upload -F "file=@myvideo.mp4" -F "title=My Video" -F "genre=Home" -F "release_year=2025"
+
+6. Wait for ffmpeg processing to finish. The response should return a movie_id and manifest_path.
+
+7. Open the browser UI:
+   http://localhost:8000
+
+8. Click the uploaded movie title in the list. The video player should begin streaming the HLS output.
+
+9. To verify chunk metadata in the database, connect to the origin database on port 5433 and inspect:
+   movies
+   resolutions
+   chunks
+   access_logs
+
+10. While the video is playing, refresh the access log table to confirm chunk requests are being recorded with:
+    served_from = origin
+    chunk_index values
+    response_ms values
+
+11. To inspect generated files inside Docker storage, use:
+    docker exec -it cdn-api sh
+    Then look under:
+    /videos/raw
+    /videos/movies
+
+12. To stop the project when done:
+    docker-compose down
