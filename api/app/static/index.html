@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Mini Netflix CDN</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/hls.js/1.5.17/hls.min.js"></script>
+  <style>
+    :root {
+      --bg: #07111f;
+      --panel: rgba(10, 26, 46, 0.88);
+      --panel-border: rgba(135, 179, 255, 0.18);
+      --text: #eff6ff;
+      --muted: #a9bdd7;
+      --accent: #ff5c39;
+      --accent-soft: rgba(255, 92, 57, 0.18);
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: "Segoe UI", sans-serif;
+      color: var(--text);
+      background:
+        radial-gradient(circle at top, rgba(255, 92, 57, 0.22), transparent 30%),
+        linear-gradient(135deg, #02060d 0%, #0a1930 48%, #07111f 100%);
+    }
+
+    .layout {
+      display: grid;
+      grid-template-columns: 320px minmax(0, 1fr);
+      gap: 24px;
+      padding: 24px;
+    }
+
+    .panel {
+      background: var(--panel);
+      border: 1px solid var(--panel-border);
+      border-radius: 20px;
+      backdrop-filter: blur(12px);
+      box-shadow: 0 18px 60px rgba(0, 0, 0, 0.28);
+    }
+
+    .sidebar {
+      padding: 20px;
+    }
+
+    .sidebar h1 {
+      margin: 0 0 8px;
+      font-size: 1.9rem;
+    }
+
+    .sidebar p {
+      margin: 0 0 18px;
+      color: var(--muted);
+      line-height: 1.5;
+    }
+
+    .movie-list {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .movie-button {
+      width: 100%;
+      padding: 14px 16px;
+      border: 1px solid transparent;
+      border-radius: 14px;
+      background: rgba(255, 255, 255, 0.05);
+      color: var(--text);
+      text-align: left;
+      cursor: pointer;
+      transition: transform 0.18s ease, border-color 0.18s ease, background 0.18s ease;
+    }
+
+    .movie-button:hover,
+    .movie-button.active {
+      transform: translateY(-1px);
+      border-color: rgba(255, 92, 57, 0.55);
+      background: var(--accent-soft);
+    }
+
+    .movie-meta {
+      display: block;
+      margin-top: 4px;
+      color: var(--muted);
+      font-size: 0.9rem;
+    }
+
+    .player {
+      padding: 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .eyebrow {
+      color: var(--accent);
+      text-transform: uppercase;
+      letter-spacing: 0.16em;
+      font-size: 0.75rem;
+    }
+
+    .title {
+      margin: 0;
+      font-size: clamp(1.8rem, 3vw, 3rem);
+    }
+
+    .status {
+      margin: 0;
+      color: var(--muted);
+    }
+
+    video {
+      width: 100%;
+      border-radius: 18px;
+      background: #000;
+      aspect-ratio: 16 / 9;
+    }
+
+    @media (max-width: 900px) {
+      .layout {
+        grid-template-columns: 1fr;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main class="layout">
+    <section class="panel sidebar">
+      <h1>Mini Netflix CDN</h1>
+      <p>Select an uploaded movie to stream it from the local HLS origin server.</p>
+      <div id="movie-list" class="movie-list"></div>
+    </section>
+
+    <section class="panel player">
+      <div class="eyebrow">Now Playing</div>
+      <h2 id="playing-title" class="title">Choose a movie</h2>
+      <p id="status" class="status">Upload a file, then pick it from the list.</p>
+      <video id="video" controls></video>
+    </section>
+  </main>
+
+  <script>
+    const movieListEl = document.getElementById("movie-list");
+    const titleEl = document.getElementById("playing-title");
+    const statusEl = document.getElementById("status");
+    const videoEl = document.getElementById("video");
+    let hls;
+
+    function attachStream(movie) {
+      const source = `/manifest/${movie.id}`;
+      titleEl.textContent = movie.title;
+      statusEl.textContent = `${movie.genre || "Unknown genre"} • ${movie.release_year || "Unknown year"}`;
+
+      document.querySelectorAll(".movie-button").forEach((button) => {
+        button.classList.toggle("active", Number(button.dataset.movieId) === movie.id);
+      });
+
+      if (hls) {
+        hls.destroy();
+        hls = null;
+      }
+
+      if (Hls.isSupported()) {
+        hls = new Hls();
+        hls.loadSource(source);
+        hls.attachMedia(videoEl);
+      } else if (videoEl.canPlayType("application/vnd.apple.mpegurl")) {
+        videoEl.src = source;
+      } else {
+        statusEl.textContent = "This browser does not support HLS playback.";
+        return;
+      }
+
+      videoEl.play().catch(() => {});
+    }
+
+    function renderMovies(movies) {
+      movieListEl.innerHTML = "";
+
+      if (!movies.length) {
+        movieListEl.innerHTML = '<p class="status">No uploaded movies yet.</p>';
+        return;
+      }
+
+      movies.forEach((movie) => {
+        const button = document.createElement("button");
+        button.className = "movie-button";
+        button.dataset.movieId = movie.id;
+        button.innerHTML = `
+          <strong>${movie.title}</strong>
+          <span class="movie-meta">${movie.genre || "Unknown genre"} • ${movie.release_year || "Unknown year"}</span>
+        `;
+        button.addEventListener("click", () => attachStream(movie));
+        movieListEl.appendChild(button);
+      });
+    }
+
+    async function loadMovies() {
+      statusEl.textContent = "Loading available titles...";
+      const response = await fetch("/movies");
+      const movies = await response.json();
+      renderMovies(movies);
+      statusEl.textContent = movies.length
+        ? "Pick a title to start streaming."
+        : "Upload a file with curl, then refresh this page.";
+    }
+
+    loadMovies().catch(() => {
+      statusEl.textContent = "Failed to load movies from the API.";
+    });
+  </script>
+</body>
+</html>

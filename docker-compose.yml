@@ -13,6 +13,7 @@ services:
     volumes:
       - origin-data:/var/lib/postgresql/data
       - ./init.sql:/docker-entrypoint-initdb.d/init.sql
+      - video-storage:/videos
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U admin -d movie_cdn"]
       interval: 10s
@@ -32,6 +33,7 @@ services:
     volumes:
       - node1-data:/var/lib/postgresql/data
       - ./init.sql:/docker-entrypoint-initdb.d/init.sql
+      - video-storage:/videos:ro
     depends_on:
       origin:
         condition: service_healthy
@@ -54,6 +56,7 @@ services:
     volumes:
       - node2-data:/var/lib/postgresql/data
       - ./init.sql:/docker-entrypoint-initdb.d/init.sql
+      - video-storage:/videos:ro
     depends_on:
       origin:
         condition: service_healthy
@@ -63,8 +66,27 @@ services:
       timeout: 5s
       retries: 5
 
+  api:
+    build: ./api
+    container_name: cdn-api
+    ports:
+      - "8000:8000"
+    volumes:
+      - video-storage:/videos
+    environment:
+      DB_HOST: cdn-origin
+      DB_PORT: 5432
+      DB_USER: admin
+      DB_PASSWORD: yourpassword
+      DB_NAME: movie_cdn
+      VIDEO_DIR: /videos
+    depends_on:
+      origin:
+        condition: service_healthy
+
 # ─── NAMED VOLUMES (one per node) ────────────────────────────────────────────
 volumes:
   origin-data:
   node1-data:
   node2-data:
+  video-storage:
