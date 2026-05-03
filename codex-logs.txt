@@ -54,3 +54,30 @@ How to Test the Mini CDN
 
 12. To stop the project when done:
     docker-compose down
+
+Supervisor Cache Layer Update - 2026-05-03
+------------------------------------------
+1. Added supervisor.sql for the new cdn-supervisor Postgres container.
+2. Moved regions and users out of init.sql and into the supervisor schema.
+3. Added supervisor cache_status metadata with region_id, movie_id, cached state, cached_at, last_hit, and hit_count.
+4. Updated init.sql so origin and edge nodes keep only movies, resolutions, chunks, cache_nodes, and access_logs.
+5. Removed cross-database foreign keys from cache_nodes and access_logs so edge nodes can own local cache/log data independently.
+6. Updated docker-compose.yml with the cdn-supervisor service on host port 5436 and a supervisor-data volume.
+7. Added supervisor and edge-node connection environment variables to cdn-api.
+8. Made cdn-api wait for origin, node1, node2, and supervisor health checks.
+9. Expanded HLS output profiles to 1080p, 720p, 480p, and 360p.
+10. Added get_supervisor_connection() and get_node_connection(region_id) in api/app/main.py.
+11. Updated chunk streaming to check supervisor cache_status first, validate node cache_nodes entries, and serve cache hits from /videos/cache/{region_id}/{movie_id}/.
+12. Added origin-miss behavior that logs origin access, returns the requested chunk, and asynchronously copies movie HLS files to node1 and node2 cache directories.
+13. Added cache-hit logging to the selected node access_logs and hit-count/last-hit updates in supervisor cache_status.
+14. Added GET /cache/status to report cached movies by region with hit counts.
+15. Added POST /cache/evict to remove a movie from one edge node cache, delete cached files, and mark supervisor cache_status as uncached.
+
+Validation
+----------
+1. Ran py -3 -m py_compile .\api\app\main.py successfully.
+2. Ran docker compose config --quiet successfully.
+
+Operational Note
+----------------
+Postgres init scripts only run when the database volume is empty. Existing local database volumes must be recreated with docker-compose down -v before the new supervisor and schema changes initialize from scratch.

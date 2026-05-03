@@ -3,24 +3,6 @@ DROP TABLE IF EXISTS cache_nodes CASCADE;
 DROP TABLE IF EXISTS chunks CASCADE;
 DROP TABLE IF EXISTS resolutions CASCADE;
 DROP TABLE IF EXISTS movies CASCADE;
-DROP TABLE IF EXISTS users CASCADE;
-DROP TABLE IF EXISTS regions CASCADE;
-
-CREATE TABLE regions (
-    id          SERIAL PRIMARY KEY,
-    name        VARCHAR(100) NOT NULL,
-    db_host     VARCHAR(255),
-    db_port     INTEGER,
-    is_origin   BOOLEAN DEFAULT FALSE
-);
-
-CREATE TABLE users (
-    id                  SERIAL PRIMARY KEY,
-    username            VARCHAR(100) NOT NULL UNIQUE,
-    email               VARCHAR(255) NOT NULL UNIQUE,
-    preferred_region    INTEGER REFERENCES regions(id),
-    created_at          TIMESTAMP DEFAULT NOW()
-);
 
 CREATE TABLE movies (
     id              SERIAL PRIMARY KEY,
@@ -54,8 +36,8 @@ CREATE TABLE chunks (
 
 CREATE TABLE cache_nodes (
     id              SERIAL PRIMARY KEY,
-    region_id       INT REFERENCES regions(id),
-    movie_id        INT REFERENCES movies(id),
+    region_id       INT NOT NULL,
+    movie_id        INT NOT NULL,
     local_path      TEXT,
     is_compressed   BOOLEAN DEFAULT FALSE,
     cached_at       TIMESTAMP DEFAULT NOW(),
@@ -66,21 +48,11 @@ CREATE TABLE cache_nodes (
 
 CREATE TABLE access_logs (
     id            SERIAL PRIMARY KEY,
-    user_id       INT REFERENCES users(id),
-    movie_id      INT REFERENCES movies(id),
-    region_id     INT REFERENCES regions(id),
+    user_id       INT,
+    movie_id      INT,
+    region_id     INT,
     served_from   VARCHAR(50) CHECK (served_from IN ('cache', 'origin')),
     accessed_at   TIMESTAMP DEFAULT NOW(),
     response_ms   INT,
     chunk_index   INTEGER
 );
-
-INSERT INTO regions (name, db_host, db_port, is_origin) VALUES
-    ('Origin', 'cdn-origin', 5433, TRUE),
-    ('US-West', 'cdn-node1', 5434, FALSE),
-    ('US-East', 'cdn-node2', 5435, FALSE);
-
-INSERT INTO users (username, email, preferred_region) VALUES
-    ('alice', 'alice@example.com', 2),
-    ('bob', 'bob@example.com', 3),
-    ('charlie', 'charlie@example.com', 1);
