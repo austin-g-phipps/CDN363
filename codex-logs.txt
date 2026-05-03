@@ -81,3 +81,29 @@ Validation
 Operational Note
 ----------------
 Postgres init scripts only run when the database volume is empty. Existing local database volumes must be recreated with docker-compose down -v before the new supervisor and schema changes initialize from scratch.
+
+Geographic Latency Simulation Update - 2026-05-03
+-------------------------------------------------
+1. Added simulated geographic RTT profiles in api/app/main.py for Origin, US-West, and US-East.
+2. Modeled Origin as local Docker latency, US-West as Los Angeles latency from Marina/Monterey Bay, and US-East as New York latency.
+3. Added random jitter to each regional latency profile so chunk timings vary slightly instead of being fixed.
+4. Added simulate_region_latency(region_id), an async helper that sleeps for the selected region's simulated RTT.
+5. Updated chunk streaming so every chunk response waits on the latency profile for the region that actually served the chunk.
+6. Kept latency tied to the serving region, so cache hits use the selected edge node and cache misses use Origin.
+7. Added GET /latency/ping to concurrently check all three PostgreSQL regions with asyncio.gather.
+8. The ping endpoint returns region_id, name, location, host, latency_ms, and status for each region.
+9. Unreachable regions return latency_ms as null and status as "unreachable".
+10. Combined lightweight database query timing with the simulated regional RTT so the UI reflects the CDN geography instead of only local Docker networking.
+11. Added a Node latency panel below the movie list in api/app/static/index.html.
+12. The panel shows one card per region with location, host, current latency, status badge, and a capped horizontal latency bar.
+13. Added green, amber, and red latency states for under 30ms, 30-70ms, and above 70ms or offline.
+14. Added a Refresh button for manual latency checks.
+15. Added automatic latency refresh every 10 seconds using plain JavaScript fetch.
+
+Validation
+----------
+1. Ran py -3 -m py_compile .\api\app\main.py successfully.
+2. Ran docker compose config --quiet successfully.
+3. Rebuilt and restarted cdn-api with docker compose up -d --build api.
+4. Verified GET /latency/ping returned valid JSON for Origin, US-West, and US-East.
+5. Verified live chunk timings showed the expected ordering: Origin fastest, US-West slower, and US-East slowest.

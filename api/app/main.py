@@ -1,5 +1,6 @@
 import asyncio
 import os
+import random
 import re
 import shutil
 import time
@@ -21,6 +22,7 @@ BASE_DB_CONFIG = {
     "user": DB_USER,
     "password": DB_PASSWORD,
     "dbname": DB_NAME,
+    "connect_timeout": int(os.getenv("DB_CONNECT_TIMEOUT", "2")),
 }
 
 DB_CONFIG = {
@@ -50,6 +52,30 @@ NODE_DB_CONFIGS = {
 
 ORIGIN_REGION_ID = 1
 EDGE_REGION_IDS = tuple(NODE_DB_CONFIGS.keys())
+
+REGION_PROFILES = {
+    1: {
+        "name": "Origin",
+        "location": "Local Docker host",
+        "host": DB_CONFIG["host"],
+        "base_latency_ms": 2,
+        "jitter_ms": 2,
+    },
+    2: {
+        "name": "US-West",
+        "location": "Los Angeles, CA",
+        "host": NODE_DB_CONFIGS[2]["host"],
+        "base_latency_ms": 15,
+        "jitter_ms": 5,
+    },
+    3: {
+        "name": "US-East",
+        "location": "New York, NY",
+        "host": NODE_DB_CONFIGS[3]["host"],
+        "base_latency_ms": 65,
+        "jitter_ms": 5,
+    },
+}
 
 VIDEO_DIR = Path(os.getenv("VIDEO_DIR", "/videos"))
 RAW_DIR = VIDEO_DIR / "raw"
@@ -86,6 +112,21 @@ def get_node_connection(region_id: int):
     if config is None:
         raise ValueError(f"Region {region_id} is not configured as an edge cache node")
     return psycopg2.connect(**config)
+
+
+def get_region_connection(region_id: int):
+    if region_id == ORIGIN_REGION_ID:
+        return get_db_connection()
+    return get_node_connection(region_id)
+
+
+async def simulate_region_latency(region_id: int) -> float:
+    profile = REGION_PROFILES.get(region_id, REGION_PROFILES[ORIGIN_REGION_ID])
+    base_latency = profile["base_latency_ms"]
+    jitter = profile["jitter_ms"]
+    latency_ms = max(0.0, base_latency + random.uniform(-jitter, jitter))
+    await asyncio.sleep(latency_ms / 1000)
+    return latency_ms
 
 
 def ensure_directories() -> None:
@@ -507,6 +548,41 @@ def fetch_movie_titles(movie_ids: list[int]) -> dict[int, str]:
         connection.close()
 
 
+def ping_region_database(region_id: int) -> float:
+    started = time.perf_counter()
+    connection = get_region_connection(region_id)
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT 1")
+            cursor.fetchone()
+    finally:
+        connection.close()
+
+    return (time.perf_counter() - started) * 1000
+
+
+async def ping_region(region_id: int) -> dict:
+    profile = REGION_PROFILES[region_id]
+    result = {
+        "region_id": region_id,
+        "name": profile["name"],
+        "location": profile["location"],
+        "host": profile["host"],
+        "latency_ms": None,
+        "status": "unreachable",
+    }
+
+    try:
+        database_latency_ms = await asyncio.to_thread(ping_region_database, region_id)
+        simulated_latency_ms = await simulate_region_latency(region_id)
+    except Exception:
+        return result
+
+    result["latency_ms"] = round(database_latency_ms + simulated_latency_ms, 1)
+    result["status"] = "ok"
+    return result
+
+
 @app.on_event("startup")
 async def startup_event() -> None:
     ensure_directories()
@@ -605,6 +681,7 @@ async def get_chunk(
     if cached_chunk:
         region_id, chunk_path = cached_chunk
         chunk_content = await read_file_bytes(chunk_path)
+        await simulate_region_latency(region_id)
         response_ms = int((time.perf_counter() - started) * 1000)
         log_cache_hit(region_id, movie_id, response_ms, chunk_index)
         return Response(content=chunk_content, media_type="video/mp2t")
@@ -614,6 +691,7 @@ async def get_chunk(
         raise HTTPException(status_code=404, detail="Chunk not found")
 
     chunk_content = await read_file_bytes(origin_chunk_path)
+    await simulate_region_latency(ORIGIN_REGION_ID)
     response_ms = int((time.perf_counter() - started) * 1000)
     log_origin_access(movie_id, response_ms, chunk_index)
     background_tasks.add_task(populate_cache_for_movie, movie_id)
@@ -709,6 +787,14 @@ async def evict_cache(request: CacheEvictRequest):
         "movie_id": request.movie_id,
         "evicted": True,
     }
+
+
+@app.get("/latency/ping")
+async def get_latency_ping():
+    region_pings = await asyncio.gather(
+        *(ping_region(region_id) for region_id in REGION_PROFILES)
+    )
+    return JSONResponse(region_pings)
 
 
 @app.get("/movies")
