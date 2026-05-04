@@ -57,6 +57,7 @@ REGION_PROFILES = {
     1: {
         "name": "Origin",
         "location": "Local Docker host",
+        "short_location": "local",
         "host": DB_CONFIG["host"],
         "base_latency_ms": 2,
         "jitter_ms": 2,
@@ -64,6 +65,7 @@ REGION_PROFILES = {
     2: {
         "name": "US-West",
         "location": "Los Angeles, CA",
+        "short_location": "LA",
         "host": NODE_DB_CONFIGS[2]["host"],
         "base_latency_ms": 15,
         "jitter_ms": 5,
@@ -71,11 +73,14 @@ REGION_PROFILES = {
     3: {
         "name": "US-East",
         "location": "New York, NY",
+        "short_location": "NY",
         "host": NODE_DB_CONFIGS[3]["host"],
         "base_latency_ms": 65,
         "jitter_ms": 5,
     },
 }
+
+ACTIVE_REGION_ID = int(os.getenv("DEFAULT_ACTIVE_REGION_ID", "2"))
 
 VIDEO_DIR = Path(os.getenv("VIDEO_DIR", "/videos"))
 RAW_DIR = VIDEO_DIR / "raw"
@@ -118,6 +123,88 @@ def get_region_connection(region_id: int):
     if region_id == ORIGIN_REGION_ID:
         return get_db_connection()
     return get_node_connection(region_id)
+
+
+def normalize_access_log_schema(connection) -> None:
+    with connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                ALTER TABLE access_logs
+                DROP CONSTRAINT IF EXISTS access_logs_served_from_check
+                """
+            )
+            cursor.execute(
+                """
+                UPDATE access_logs
+                SET served_from = 'edge'
+                WHERE served_from = 'cache'
+                """
+            )
+            cursor.execute(
+                """
+                ALTER TABLE access_logs
+                ADD CONSTRAINT access_logs_served_from_check
+                CHECK (served_from IN ('edge', 'origin'))
+                """
+            )
+
+
+def normalize_access_log_schemas() -> None:
+    for region_id in REGION_PROFILES:
+        connection = None
+        try:
+            connection = get_region_connection(region_id)
+            normalize_access_log_schema(connection)
+        except Exception as exc:
+            print(f"Failed to normalize access_logs schema for region {region_id}: {exc}")
+        finally:
+            if connection:
+                connection.close()
+
+
+def build_region_payload(region_id: int, name: str | None = None) -> dict:
+    profile = REGION_PROFILES.get(region_id, REGION_PROFILES[ORIGIN_REGION_ID])
+    return {
+        "region_id": region_id,
+        "name": name or profile["name"],
+        "location": profile["location"],
+        "short_location": profile["short_location"],
+    }
+
+
+def get_supervisor_region(region_id: int) -> dict | None:
+    connection = get_supervisor_connection()
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT id, name
+                FROM regions
+                WHERE id = %s
+                """,
+                (region_id,),
+            )
+            row = cursor.fetchone()
+            return build_region_payload(row[0], row[1]) if row else None
+    finally:
+        connection.close()
+
+
+def get_supervisor_regions() -> dict[int, dict]:
+    connection = get_supervisor_connection()
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT id, name
+                FROM regions
+                ORDER BY id
+                """
+            )
+            return {row[0]: build_region_payload(row[0], row[1]) for row in cursor.fetchall()}
+    finally:
+        connection.close()
 
 
 async def simulate_region_latency(region_id: int) -> float:
@@ -316,6 +403,28 @@ def get_cached_regions(movie_id: int) -> list[int]:
         connection.close()
 
 
+def is_movie_cached_for_region(region_id: int, movie_id: int) -> bool:
+    if region_id not in EDGE_REGION_IDS:
+        return False
+
+    connection = get_supervisor_connection()
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT is_cached
+                FROM cache_status
+                WHERE region_id = %s
+                  AND movie_id = %s
+                """,
+                (region_id, movie_id),
+            )
+            row = cursor.fetchone()
+            return bool(row and row[0])
+    finally:
+        connection.close()
+
+
 def get_node_cached_local_path(region_id: int, movie_id: int) -> str | None:
     connection = get_node_connection(region_id)
     try:
@@ -340,6 +449,40 @@ def safe_mark_cache_uncached(region_id: int, movie_id: int) -> None:
         mark_cache_uncached(region_id, movie_id)
     except Exception as exc:
         print(f"Failed to mark cache stale for region {region_id}, movie {movie_id}: {exc}")
+
+
+def find_cached_chunk_for_region(
+    region_id: int,
+    movie_id: int,
+    resolution: str,
+    chunk_filename: str,
+) -> Path | None:
+    if region_id not in EDGE_REGION_IDS or not is_movie_cached_for_region(region_id, movie_id):
+        return None
+
+    try:
+        local_path = get_node_cached_local_path(region_id, movie_id)
+    except Exception as exc:
+        print(f"Failed to inspect cache node {region_id} for movie {movie_id}: {exc}")
+        safe_mark_cache_uncached(region_id, movie_id)
+        return None
+
+    if not local_path:
+        safe_mark_cache_uncached(region_id, movie_id)
+        return None
+
+    try:
+        cache_root = validate_cache_root(region_id, movie_id, local_path)
+    except ValueError:
+        safe_mark_cache_uncached(region_id, movie_id)
+        return None
+
+    chunk_path = ensure_child_path(cache_root, resolution, chunk_filename)
+    if chunk_path.exists():
+        return chunk_path
+
+    safe_mark_cache_uncached(region_id, movie_id)
+    return None
 
 
 def find_cached_chunk(movie_id: int, resolution: str, chunk_filename: str) -> tuple[int, Path] | None:
@@ -396,7 +539,7 @@ def log_cache_hit(region_id: int, movie_id: int, response_ms: int, chunk_index: 
                     INSERT INTO access_logs (movie_id, region_id, served_from, response_ms, chunk_index)
                     VALUES (%s, %s, %s, %s, %s)
                     """,
-                    (movie_id, region_id, "cache", response_ms, chunk_index),
+                    (movie_id, region_id, "edge", response_ms, chunk_index),
                 )
                 cursor.execute(
                     """
@@ -583,9 +726,77 @@ async def ping_region(region_id: int) -> dict:
     return result
 
 
+def normalize_served_from(value: str | None) -> str:
+    return "edge" if value == "cache" else (value or "origin")
+
+
+def fetch_region_access_logs(region_id: int, limit: int) -> list[dict]:
+    connection = get_region_connection(region_id)
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT id, movie_id, region_id, served_from, response_ms, chunk_index, accessed_at
+                FROM access_logs
+                ORDER BY accessed_at DESC, id DESC
+                LIMIT %s
+                """,
+                (limit,),
+            )
+            return [
+                {
+                    "id": row[0],
+                    "movie_id": row[1],
+                    "region_id": row[2] or region_id,
+                    "served_from": normalize_served_from(row[3]),
+                    "response_ms": row[4],
+                    "chunk_index": row[5],
+                    "accessed_at": row[6],
+                }
+                for row in cursor.fetchall()
+            ]
+    finally:
+        connection.close()
+
+
+def get_recent_chunk_traces(limit: int) -> list[dict]:
+    rows: list[dict] = []
+    for region_id in REGION_PROFILES:
+        try:
+            rows.extend(fetch_region_access_logs(region_id, limit))
+        except Exception as exc:
+            print(f"Failed to read access_logs for region {region_id}: {exc}")
+
+    rows.sort(
+        key=lambda row: (
+            row["accessed_at"].timestamp() if row["accessed_at"] else 0,
+            row["id"] or 0,
+        ),
+        reverse=True,
+    )
+    rows = rows[:limit]
+    titles = fetch_movie_titles([row["movie_id"] for row in rows if row["movie_id"]])
+    regions = get_supervisor_regions()
+
+    return [
+        {
+            "chunk_index": row["chunk_index"],
+            "movie_id": row["movie_id"],
+            "movie_title": titles.get(row["movie_id"], "Unknown movie"),
+            "region_id": row["region_id"],
+            "region_name": regions.get(row["region_id"], build_region_payload(row["region_id"]))["name"],
+            "served_from": row["served_from"],
+            "response_ms": row["response_ms"],
+            "accessed_at": row["accessed_at"].isoformat() if row["accessed_at"] else None,
+        }
+        for row in rows
+    ]
+
+
 @app.on_event("startup")
 async def startup_event() -> None:
     ensure_directories()
+    await asyncio.to_thread(normalize_access_log_schemas)
 
 
 @app.post("/upload")
@@ -676,15 +887,21 @@ async def get_chunk(
 ):
     chunk_index = parse_chunk_index(chunk_filename)
     started = time.perf_counter()
+    serving_region_id = ACTIVE_REGION_ID
 
-    cached_chunk = find_cached_chunk(movie_id, resolution, chunk_filename)
-    if cached_chunk:
-        region_id, chunk_path = cached_chunk
-        chunk_content = await read_file_bytes(chunk_path)
-        await simulate_region_latency(region_id)
-        response_ms = int((time.perf_counter() - started) * 1000)
-        log_cache_hit(region_id, movie_id, response_ms, chunk_index)
-        return Response(content=chunk_content, media_type="video/mp2t")
+    if serving_region_id in EDGE_REGION_IDS:
+        cached_chunk = find_cached_chunk_for_region(
+            serving_region_id,
+            movie_id,
+            resolution,
+            chunk_filename,
+        )
+        if cached_chunk:
+            chunk_content = await read_file_bytes(cached_chunk)
+            await simulate_region_latency(serving_region_id)
+            response_ms = int((time.perf_counter() - started) * 1000)
+            log_cache_hit(serving_region_id, movie_id, response_ms, chunk_index)
+            return Response(content=chunk_content, media_type="video/mp2t")
 
     origin_chunk_path = ensure_child_path(get_movie_dir(movie_id), resolution, chunk_filename)
     if not origin_chunk_path.exists():
@@ -694,7 +911,9 @@ async def get_chunk(
     await simulate_region_latency(ORIGIN_REGION_ID)
     response_ms = int((time.perf_counter() - started) * 1000)
     log_origin_access(movie_id, response_ms, chunk_index)
-    background_tasks.add_task(populate_cache_for_movie, movie_id)
+
+    if serving_region_id in EDGE_REGION_IDS:
+        background_tasks.add_task(populate_cache_for_movie, movie_id)
 
     return Response(content=chunk_content, media_type="video/mp2t")
 
@@ -787,6 +1006,33 @@ async def evict_cache(request: CacheEvictRequest):
         "movie_id": request.movie_id,
         "evicted": True,
     }
+
+
+@app.get("/debug/trace")
+async def get_debug_trace(limit: int = 50):
+    bounded_limit = max(1, min(limit, 200))
+    traces = await asyncio.to_thread(get_recent_chunk_traces, bounded_limit)
+    return JSONResponse(traces)
+
+
+@app.get("/debug/region")
+async def get_debug_region():
+    region = await asyncio.to_thread(get_supervisor_region, ACTIVE_REGION_ID)
+    if not region:
+        raise HTTPException(status_code=404, detail="Active region not found")
+    return region
+
+
+@app.post("/debug/region/{region_id}")
+async def set_debug_region(region_id: int):
+    global ACTIVE_REGION_ID
+
+    region = await asyncio.to_thread(get_supervisor_region, region_id)
+    if not region:
+        raise HTTPException(status_code=404, detail="Region not found")
+
+    ACTIVE_REGION_ID = region_id
+    return region
 
 
 @app.get("/latency/ping")

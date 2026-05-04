@@ -51,7 +51,7 @@ CREATE TABLE access_logs (
     user_id       INT,
     movie_id      INT,
     region_id     INT,
-    served_from   VARCHAR(50) CHECK (served_from IN ('cache', 'origin')),
+    served_from   VARCHAR(50) CHECK (served_from IN ('edge', 'origin')),
     accessed_at   TIMESTAMP DEFAULT NOW(),
     response_ms   INT,
     chunk_index   INTEGER
