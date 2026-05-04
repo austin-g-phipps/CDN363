@@ -107,3 +107,35 @@ Validation
 3. Rebuilt and restarted cdn-api with docker compose up -d --build api.
 4. Verified GET /latency/ping returned valid JSON for Origin, US-West, and US-East.
 5. Verified live chunk timings showed the expected ordering: Origin fastest, US-West slower, and US-East slowest.
+
+Request Trace and Region Switcher Update - 2026-05-03
+-----------------------------------------------------
+1. Added an in-memory active region override to api/app/main.py with US-West as the default.
+2. Added GET /debug/region to return the active region id, name, location, and short location label.
+3. Added POST /debug/region/{region_id} to validate a region against supervisor.regions and update the active region override.
+4. Updated chunk routing so the active edge region serves only when supervisor cache_status says that movie is cached there.
+5. Kept Origin as the permanent fallback source when the active edge region is not cached.
+6. Added GET /debug/trace to merge recent chunk request logs from Origin, US-West, and US-East access_logs tables.
+7. Enriched trace rows with movie title from Origin movies and region name from supervisor regions.
+8. Returned trace rows newest first with chunk_index, movie_title, region_name, served_from, response_ms, and accessed_at.
+9. Normalized edge cache log values from "cache" to "edge" and kept Origin rows as "origin".
+10. Updated init.sql so access_logs accepts served_from values of "edge" and "origin".
+11. Added startup schema normalization so existing local database volumes drop the old served_from check constraint, convert old "cache" rows, and add the new "edge"/"origin" constraint.
+12. Added an Active region button group to the frontend with Origin (local), US-West (LA), and US-East (NY).
+13. Added automatic cache eviction for the currently playing movie when switching to a new edge region so the next request visibly routes through Origin before cache storage.
+14. Added a Request trace panel with total chunks, edge-served percentage, average latency, and active region summary stats.
+15. Added a scrollable recent request log with chunk number, movie title, serving region, route label, latency coloring, and timestamp.
+16. Used "cached -> serve" for edge-served rows and "not cached -> origin -> serve -> store" for Origin fallback rows.
+17. Avoided the UI terms "hit" and "miss" in the trace panel wording.
+18. Added trace polling every 3 seconds while video playback is active and stopped polling when playback pauses, ends, or unloads.
+
+Validation
+----------
+1. Ran py -3 -m py_compile .\api\app\main.py successfully.
+2. Ran docker compose config --quiet successfully.
+3. Rebuilt and restarted cdn-api with docker compose up -d --build api.
+4. Verified GET /debug/region returned the active region.
+5. Verified GET /debug/trace returned recent enriched chunk logs.
+6. Switched to US-East, evicted movie 1 for US-East, requested a chunk, and confirmed the trace logged an Origin fallback row.
+7. Requested a following chunk after background cache fill and confirmed the trace logged a US-East edge row.
+8. Reset the active debug region back to US-West after validation.

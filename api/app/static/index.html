@@ -233,6 +233,138 @@
       background: var(--bad);
     }
 
+    .debug-panel {
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+      padding-top: 4px;
+    }
+
+    .debug-section {
+      padding: 18px;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      border-radius: 18px;
+      background: rgba(255, 255, 255, 0.045);
+    }
+
+    .debug-section h3 {
+      margin: 0 0 12px;
+      font-size: 1rem;
+    }
+
+    .region-buttons {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+
+    .region-button {
+      padding: 10px 12px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.06);
+      color: var(--text);
+      cursor: pointer;
+    }
+
+    .region-button.active {
+      border-color: rgba(255, 92, 57, 0.7);
+      background: var(--accent-soft);
+      color: #fff;
+      box-shadow: 0 0 0 3px rgba(255, 92, 57, 0.1);
+    }
+
+    .trace-stats {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+
+    .trace-stat {
+      padding: 12px;
+      border-radius: 14px;
+      background: rgba(0, 0, 0, 0.18);
+    }
+
+    .trace-stat-value {
+      display: block;
+      font-size: 1.25rem;
+      font-weight: 800;
+    }
+
+    .trace-stat-label {
+      display: block;
+      margin-top: 3px;
+      color: var(--muted);
+      font-size: 0.78rem;
+    }
+
+    .trace-log {
+      max-height: 360px;
+      overflow: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding-right: 4px;
+    }
+
+    .trace-row {
+      display: grid;
+      grid-template-columns: 76px minmax(120px, 1fr) 120px minmax(190px, 1fr) 84px 96px;
+      gap: 10px;
+      align-items: center;
+      padding: 10px 12px;
+      border-radius: 12px;
+      background: rgba(255, 255, 255, 0.055);
+      font-size: 0.88rem;
+    }
+
+    .trace-chunk {
+      color: var(--accent);
+      font-weight: 800;
+    }
+
+    .trace-movie,
+    .trace-region {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .trace-status {
+      font-weight: 800;
+    }
+
+    .trace-status.edge {
+      color: var(--ok);
+    }
+
+    .trace-status.origin {
+      color: var(--warn);
+    }
+
+    .trace-latency {
+      font-weight: 800;
+    }
+
+    .trace-latency.green {
+      color: var(--ok);
+    }
+
+    .trace-latency.amber {
+      color: var(--warn);
+    }
+
+    .trace-latency.red {
+      color: var(--bad);
+    }
+
+    .trace-time {
+      color: var(--muted);
+      font-size: 0.8rem;
+    }
+
     .player {
       padding: 24px;
       display: flex;
@@ -268,6 +400,14 @@
       .layout {
         grid-template-columns: 1fr;
       }
+
+      .trace-stats {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+
+      .trace-row {
+        grid-template-columns: 1fr;
+      }
     }
   </style>
 </head>
@@ -294,21 +434,71 @@
       <h2 id="playing-title" class="title">Choose a movie</h2>
       <p id="status" class="status">Upload a file, then pick it from the list.</p>
       <video id="video" controls></video>
+
+      <section class="debug-panel">
+        <div class="debug-section" aria-labelledby="region-title">
+          <h3 id="region-title">Active region</h3>
+          <div id="region-buttons" class="region-buttons"></div>
+        </div>
+
+        <div class="debug-section" aria-labelledby="trace-title">
+          <h3 id="trace-title">Request trace</h3>
+          <div class="trace-stats">
+            <div class="trace-stat">
+              <span id="trace-total" class="trace-stat-value">0</span>
+              <span class="trace-stat-label">Total chunks</span>
+            </div>
+            <div class="trace-stat">
+              <span id="trace-edge-rate" class="trace-stat-value">0%</span>
+              <span class="trace-stat-label">Edge served</span>
+            </div>
+            <div class="trace-stat">
+              <span id="trace-average-latency" class="trace-stat-value">0 ms</span>
+              <span class="trace-stat-label">Avg latency</span>
+            </div>
+            <div class="trace-stat">
+              <span id="trace-active-region" class="trace-stat-value">-</span>
+              <span class="trace-stat-label">Active region</span>
+            </div>
+          </div>
+          <div id="trace-log" class="trace-log">
+            <p class="status">Play a movie to start tracing chunk requests.</p>
+          </div>
+        </div>
+      </section>
     </section>
   </main>
 
   <script>
+    const REGION_OPTIONS = [
+      { id: 1, name: "Origin", shortLocation: "local" },
+      { id: 2, name: "US-West", shortLocation: "LA" },
+      { id: 3, name: "US-East", shortLocation: "NY" },
+    ];
+
     const movieListEl = document.getElementById("movie-list");
     const titleEl = document.getElementById("playing-title");
     const statusEl = document.getElementById("status");
     const videoEl = document.getElementById("video");
     const latencyListEl = document.getElementById("latency-list");
     const refreshLatencyEl = document.getElementById("refresh-latency");
+    const regionButtonsEl = document.getElementById("region-buttons");
+    const traceLogEl = document.getElementById("trace-log");
+    const traceTotalEl = document.getElementById("trace-total");
+    const traceEdgeRateEl = document.getElementById("trace-edge-rate");
+    const traceAverageLatencyEl = document.getElementById("trace-average-latency");
+    const traceActiveRegionEl = document.getElementById("trace-active-region");
+
     let hls;
     let latencyLoading = false;
+    let traceLoading = false;
+    let traceTimer = null;
+    let currentMovie = null;
+    let activeRegion = null;
 
     function attachStream(movie) {
       const source = `/manifest/${movie.id}`;
+      currentMovie = movie;
       titleEl.textContent = movie.title;
       statusEl.textContent = `${movie.genre || "Unknown genre"} - ${movie.release_year || "Unknown year"}`;
 
@@ -332,6 +522,7 @@
         return;
       }
 
+      loadTrace().catch(() => {});
       videoEl.play().catch(() => {});
     }
 
@@ -359,7 +550,7 @@
       });
     }
 
-    function latencyLevel(latencyMs, status) {
+    function latencyLevel(latencyMs, status = "ok") {
       if (status !== "ok" || !Number.isFinite(latencyMs)) {
         return "red";
       }
@@ -430,6 +621,92 @@
       });
     }
 
+    function renderRegionButtons() {
+      regionButtonsEl.innerHTML = "";
+
+      REGION_OPTIONS.forEach((region) => {
+        const button = document.createElement("button");
+        button.className = "region-button";
+        button.type = "button";
+        button.textContent = `${region.name} (${region.shortLocation})`;
+        button.classList.toggle("active", activeRegion?.region_id === region.id);
+        button.addEventListener("click", () => setActiveRegion(region.id));
+        regionButtonsEl.appendChild(button);
+      });
+
+      traceActiveRegionEl.textContent = activeRegion?.name || "-";
+    }
+
+    function updateTraceStats(entries) {
+      const total = entries.length;
+      const edgeServed = entries.filter((entry) => entry.served_from === "edge").length;
+      const averageLatency = total
+        ? entries.reduce((sum, entry) => sum + Number(entry.response_ms || 0), 0) / total
+        : 0;
+
+      traceTotalEl.textContent = String(total);
+      traceEdgeRateEl.textContent = total ? `${Math.round((edgeServed / total) * 100)}%` : "0%";
+      traceAverageLatencyEl.textContent = `${Math.round(averageLatency)} ms`;
+      traceActiveRegionEl.textContent = activeRegion?.name || "-";
+    }
+
+    function formatTraceTime(timestamp) {
+      if (!timestamp) {
+        return "-";
+      }
+
+      return new Date(timestamp).toLocaleTimeString([], {
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+      });
+    }
+
+    function renderTrace(entries) {
+      const visibleEntries = entries.slice(0, 50);
+      updateTraceStats(visibleEntries);
+      traceLogEl.innerHTML = "";
+
+      if (!visibleEntries.length) {
+        traceLogEl.innerHTML = '<p class="status">No chunk requests yet.</p>';
+        return;
+      }
+
+      visibleEntries.forEach((entry) => {
+        const latency = Number(entry.response_ms);
+        const level = latencyLevel(latency);
+        const routeType = entry.served_from === "edge" ? "edge" : "origin";
+        const routeLabel = routeType === "edge"
+          ? "cached \u2192 serve"
+          : "not cached \u2192 origin \u2192 serve \u2192 store";
+        const row = document.createElement("div");
+        const chunk = document.createElement("div");
+        const movie = document.createElement("div");
+        const region = document.createElement("div");
+        const status = document.createElement("div");
+        const latencyEl = document.createElement("div");
+        const timeEl = document.createElement("div");
+
+        row.className = "trace-row";
+        chunk.className = "trace-chunk";
+        movie.className = "trace-movie";
+        region.className = "trace-region";
+        status.className = `trace-status ${routeType}`;
+        latencyEl.className = `trace-latency ${level}`;
+        timeEl.className = "trace-time";
+
+        chunk.textContent = `#${String(entry.chunk_index ?? 0).padStart(3, "0")}`;
+        movie.textContent = entry.movie_title || "Unknown movie";
+        region.textContent = entry.region_name || "Unknown region";
+        status.textContent = routeLabel;
+        latencyEl.textContent = Number.isFinite(latency) ? `${Math.round(latency)} ms` : "-";
+        timeEl.textContent = formatTraceTime(entry.accessed_at);
+
+        row.append(chunk, movie, region, status, latencyEl, timeEl);
+        traceLogEl.appendChild(row);
+      });
+    }
+
     async function loadMovies() {
       statusEl.textContent = "Loading available titles...";
       const response = await fetch("/movies");
@@ -462,8 +739,88 @@
       }
     }
 
+    async function loadActiveRegion() {
+      const response = await fetch("/debug/region");
+      if (!response.ok) {
+        throw new Error("Region request failed");
+      }
+
+      activeRegion = await response.json();
+      renderRegionButtons();
+    }
+
+    async function setActiveRegion(regionId) {
+      const optimisticRegion = REGION_OPTIONS.find((region) => region.id === regionId);
+      activeRegion = optimisticRegion
+        ? { region_id: optimisticRegion.id, name: optimisticRegion.name }
+        : activeRegion;
+      renderRegionButtons();
+
+      const response = await fetch(`/debug/region/${regionId}`, { method: "POST" });
+      if (!response.ok) {
+        throw new Error("Region update failed");
+      }
+
+      activeRegion = await response.json();
+      renderRegionButtons();
+
+      if (currentMovie && regionId !== 1) {
+        await fetch("/cache/evict", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ region_id: regionId, movie_id: currentMovie.id }),
+        }).catch(() => {});
+      }
+
+      loadTrace().catch(() => {});
+    }
+
+    async function loadTrace() {
+      if (traceLoading) {
+        return;
+      }
+
+      traceLoading = true;
+
+      try {
+        const response = await fetch("/debug/trace?limit=50");
+        if (!response.ok) {
+          throw new Error("Trace request failed");
+        }
+
+        const entries = await response.json();
+        renderTrace(entries);
+      } finally {
+        traceLoading = false;
+      }
+    }
+
+    function startTracePolling() {
+      if (traceTimer) {
+        return;
+      }
+
+      loadTrace().catch(() => {});
+      traceTimer = setInterval(() => {
+        loadTrace().catch(() => {});
+      }, 3000);
+    }
+
+    function stopTracePolling() {
+      if (!traceTimer) {
+        return;
+      }
+
+      clearInterval(traceTimer);
+      traceTimer = null;
+    }
+
     loadMovies().catch(() => {
       statusEl.textContent = "Failed to load movies from the API.";
+    });
+
+    loadActiveRegion().catch(() => {
+      regionButtonsEl.innerHTML = '<p class="status">Failed to load regions.</p>';
     });
 
     refreshLatencyEl.addEventListener("click", () => {
@@ -472,8 +829,18 @@
       });
     });
 
+    videoEl.addEventListener("play", startTracePolling);
+    videoEl.addEventListener("playing", startTracePolling);
+    videoEl.addEventListener("pause", stopTracePolling);
+    videoEl.addEventListener("ended", stopTracePolling);
+    videoEl.addEventListener("emptied", stopTracePolling);
+
     loadLatency().catch(() => {
       latencyListEl.innerHTML = '<p class="status">Failed to load node latency.</p>';
+    });
+
+    loadTrace().catch(() => {
+      traceLogEl.innerHTML = '<p class="status">Failed to load request trace.</p>';
     });
 
     setInterval(() => {
