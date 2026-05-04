@@ -1,0 +1,68 @@
+Here's the Codex prompt:
+
+---
+
+**Codex Prompt:**
+
+> **Project context:**
+> This is a Dockerized mini CDN project simulating Netflix-style video streaming. The current stack is:
+> - `cdn-origin`: PostgreSQL on port 5433 — source of truth for all video data
+> - `cdn-node1`: PostgreSQL on port 5434 — US-West edge node (currently unused for caching)
+> - `cdn-node2`: PostgreSQL on port 5435 — US-East edge node (currently unused for caching)
+> - `cdn-api`: FastAPI on port 8000 — handles upload, ffmpeg HLS processing, and streaming
+> - Shared Docker volume `video-storage` mounted into all containers
+> - `init.sql` is loaded by all three Postgres containers on startup
+>
+> **Current problems:**
+> 1. All three Postgres containers share the same `init.sql` — they're clones with no distinct roles
+> 2. `cache_nodes` table exists in the schema but is never written to or read from
+> 3. FastAPI always serves chunks from origin and always logs `served_from = 'origin'` — no real caching happens
+> 4. `regions` and `users` tables live on origin but should belong to a supervisor layer
+>
+> **What to build:**
+>
+> **1. Add a Supervisor DB container** (`cdn-supervisor`) on port 5436 with its own init file `supervisor.sql` containing:
+> - `regions` table (moved from origin): `id, name, db_host, db_port, is_origin`
+> - `users` table (moved from origin): `id, username, email, preferred_region, created_at`
+> - `cache_status` table (new): `id, region_id, movie_id, is_cached, cached_at, last_hit` with UNIQUE on `(region_id, movie_id)`
+> - Seed the same region and user data that currently exists in `init.sql`
+>
+> **2. Update `init.sql` (origin + nodes)** to:
+> - Remove `regions` and `users` tables and their seed data
+> - Keep `movies`, `resolutions`, `chunks`, `cache_nodes`, `access_logs` on origin
+> - Node containers load the same `init.sql` but only `cache_nodes` and `access_logs` are relevant to them
+>
+> **3. Update `docker-compose.yml`** to:
+> - Add `cdn-supervisor` service (postgres:16-alpine) on port 5436 with its own volume `supervisor-data` and mounting `supervisor.sql` as the init file
+> - Add `SUPERVISOR_HOST`, `SUPERVISOR_PORT` env vars to `cdn-api`
+> - Add `NODE1_HOST`, `NODE1_PORT`, `NODE2_HOST`, `NODE2_PORT` env vars to `cdn-api`
+> - Make `cdn-api` depend on `cdn-supervisor` being healthy
+>
+> **4. Update `main.py`** to:
+> - Add a second DB connection function `get_supervisor_connection()` using the supervisor env vars
+> - Add a third connection function `get_node_connection(region_id)` that connects to node1 or node2 based on region
+> - Update the resolutions list to: 1080p (1920x1080, 5000kbps), 720p (1280x720, 2500kbps), 480p (854x480, 1200kbps), 360p (640x360, 600kbps)
+> - Update the chunk endpoint (`GET /stream/{movie_id}/{resolution}/{chunk_filename}`) to implement real cache logic:
+>   1. Query supervisor to get all regions where this movie is cached (`cache_status`)
+>   2. Pick the best region (for now just pick any cached region, or origin if none)
+>   3. Check that node's `cache_nodes` table to confirm it has the movie and get `local_path`
+>   4. **Cache hit**: serve the chunk from the node's `local_path`, log `served_from = 'cache'` to that node's `access_logs`, update `last_hit` and increment a hit counter in supervisor's `cache_status`
+>   5. **Cache miss**: serve from origin, log `served_from = 'origin'` to origin's `access_logs`, then asynchronously copy the movie's chunk files to node1 and node2's `local_path` under `/videos/cache/{region_id}/{movie_id}/`, insert into each node's `cache_nodes`, and insert/update `cache_status` on supervisor
+> - Add `GET /cache/status` endpoint: queries supervisor `cache_status` joined with `regions` and returns which movies are cached where with hit counts
+> - Add `POST /cache/evict` endpoint: accepts `region_id` and `movie_id`, deletes from that node's `cache_nodes`, deletes files from that node's local path, updates supervisor `cache_status`
+>
+> **Do not change:**
+> - The upload endpoint or ffmpeg processing logic
+> - The API Dockerfile
+> - The `api/requirements.txt`
+> - The browser UI (`static/index.html`) except optionally adding a cache status indicator
+>
+> **File structure expected as output:**
+> - `supervisor.sql` (new)
+> - `init.sql` (modified)
+> - `docker-compose.yml` (modified)
+> - `api/app/main.py` (modified)
+
+---
+
+That gives Codex everything it needs — current state, what's broken, and exactly what to produce. Want me to add anything before you run it?

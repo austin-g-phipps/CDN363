@@ -54,3 +54,56 @@ How to Test the Mini CDN
 
 12. To stop the project when done:
     docker-compose down
+
+Supervisor Cache Layer Update - 2026-05-03
+------------------------------------------
+1. Added supervisor.sql for the new cdn-supervisor Postgres container.
+2. Moved regions and users out of init.sql and into the supervisor schema.
+3. Added supervisor cache_status metadata with region_id, movie_id, cached state, cached_at, last_hit, and hit_count.
+4. Updated init.sql so origin and edge nodes keep only movies, resolutions, chunks, cache_nodes, and access_logs.
+5. Removed cross-database foreign keys from cache_nodes and access_logs so edge nodes can own local cache/log data independently.
+6. Updated docker-compose.yml with the cdn-supervisor service on host port 5436 and a supervisor-data volume.
+7. Added supervisor and edge-node connection environment variables to cdn-api.
+8. Made cdn-api wait for origin, node1, node2, and supervisor health checks.
+9. Expanded HLS output profiles to 1080p, 720p, 480p, and 360p.
+10. Added get_supervisor_connection() and get_node_connection(region_id) in api/app/main.py.
+11. Updated chunk streaming to check supervisor cache_status first, validate node cache_nodes entries, and serve cache hits from /videos/cache/{region_id}/{movie_id}/.
+12. Added origin-miss behavior that logs origin access, returns the requested chunk, and asynchronously copies movie HLS files to node1 and node2 cache directories.
+13. Added cache-hit logging to the selected node access_logs and hit-count/last-hit updates in supervisor cache_status.
+14. Added GET /cache/status to report cached movies by region with hit counts.
+15. Added POST /cache/evict to remove a movie from one edge node cache, delete cached files, and mark supervisor cache_status as uncached.
+
+Validation
+----------
+1. Ran py -3 -m py_compile .\api\app\main.py successfully.
+2. Ran docker compose config --quiet successfully.
+
+Operational Note
+----------------
+Postgres init scripts only run when the database volume is empty. Existing local database volumes must be recreated with docker-compose down -v before the new supervisor and schema changes initialize from scratch.
+
+Geographic Latency Simulation Update - 2026-05-03
+-------------------------------------------------
+1. Added simulated geographic RTT profiles in api/app/main.py for Origin, US-West, and US-East.
+2. Modeled Origin as local Docker latency, US-West as Los Angeles latency from Marina/Monterey Bay, and US-East as New York latency.
+3. Added random jitter to each regional latency profile so chunk timings vary slightly instead of being fixed.
+4. Added simulate_region_latency(region_id), an async helper that sleeps for the selected region's simulated RTT.
+5. Updated chunk streaming so every chunk response waits on the latency profile for the region that actually served the chunk.
+6. Kept latency tied to the serving region, so cache hits use the selected edge node and cache misses use Origin.
+7. Added GET /latency/ping to concurrently check all three PostgreSQL regions with asyncio.gather.
+8. The ping endpoint returns region_id, name, location, host, latency_ms, and status for each region.
+9. Unreachable regions return latency_ms as null and status as "unreachable".
+10. Combined lightweight database query timing with the simulated regional RTT so the UI reflects the CDN geography instead of only local Docker networking.
+11. Added a Node latency panel below the movie list in api/app/static/index.html.
+12. The panel shows one card per region with location, host, current latency, status badge, and a capped horizontal latency bar.
+13. Added green, amber, and red latency states for under 30ms, 30-70ms, and above 70ms or offline.
+14. Added a Refresh button for manual latency checks.
+15. Added automatic latency refresh every 10 seconds using plain JavaScript fetch.
+
+Validation
+----------
+1. Ran py -3 -m py_compile .\api\app\main.py successfully.
+2. Ran docker compose config --quiet successfully.
+3. Rebuilt and restarted cdn-api with docker compose up -d --build api.
+4. Verified GET /latency/ping returned valid JSON for Origin, US-West, and US-East.
+5. Verified live chunk timings showed the expected ordering: Origin fastest, US-West slower, and US-East slowest.

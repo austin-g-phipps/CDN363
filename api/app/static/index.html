@@ -14,6 +14,9 @@
       --muted: #a9bdd7;
       --accent: #ff5c39;
       --accent-soft: rgba(255, 92, 57, 0.18);
+      --ok: #35d07f;
+      --warn: #f2b84b;
+      --bad: #ff5c63;
     }
 
     * {
@@ -32,7 +35,7 @@
 
     .layout {
       display: grid;
-      grid-template-columns: 320px minmax(0, 1fr);
+      grid-template-columns: 340px minmax(0, 1fr);
       gap: 24px;
       padding: 24px;
     }
@@ -92,6 +95,144 @@
       font-size: 0.9rem;
     }
 
+    .latency-panel {
+      margin-top: 24px;
+      padding-top: 20px;
+      border-top: 1px solid var(--panel-border);
+    }
+
+    .latency-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+
+    .latency-header h2 {
+      margin: 0;
+      font-size: 1rem;
+    }
+
+    .refresh-button {
+      padding: 8px 10px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.06);
+      color: var(--text);
+      cursor: pointer;
+    }
+
+    .refresh-button:hover:not(:disabled) {
+      border-color: rgba(255, 92, 57, 0.55);
+      background: var(--accent-soft);
+    }
+
+    .refresh-button:disabled {
+      cursor: wait;
+      opacity: 0.65;
+    }
+
+    .latency-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .latency-card {
+      padding: 12px;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      border-radius: 14px;
+      background: rgba(255, 255, 255, 0.045);
+    }
+
+    .latency-card.offline {
+      border-color: rgba(255, 92, 99, 0.36);
+      background: rgba(255, 92, 99, 0.08);
+    }
+
+    .latency-card-header {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .latency-name {
+      font-weight: 700;
+    }
+
+    .latency-location,
+    .latency-host {
+      margin-top: 3px;
+      color: var(--muted);
+      font-size: 0.8rem;
+    }
+
+    .latency-badge {
+      flex: 0 0 auto;
+      padding: 4px 8px;
+      border-radius: 999px;
+      font-size: 0.72rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+    }
+
+    .latency-badge.green {
+      color: #052915;
+      background: var(--ok);
+    }
+
+    .latency-badge.amber {
+      color: #301f03;
+      background: var(--warn);
+    }
+
+    .latency-badge.red {
+      color: #33060a;
+      background: var(--bad);
+    }
+
+    .latency-reading {
+      margin-top: 10px;
+      font-size: 1.25rem;
+      font-weight: 800;
+    }
+
+    .latency-reading span {
+      color: var(--muted);
+      font-size: 0.8rem;
+      font-weight: 600;
+    }
+
+    .latency-bar-track {
+      height: 8px;
+      margin-top: 8px;
+      overflow: hidden;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.09);
+    }
+
+    .latency-bar-fill {
+      height: 100%;
+      width: 0;
+      border-radius: inherit;
+      transition: width 0.25s ease;
+    }
+
+    .latency-bar-fill.green {
+      background: var(--ok);
+    }
+
+    .latency-bar-fill.amber {
+      background: var(--warn);
+    }
+
+    .latency-bar-fill.red {
+      background: var(--bad);
+    }
+
     .player {
       padding: 24px;
       display: flex;
@@ -136,6 +277,16 @@
       <h1>Mini Netflix CDN</h1>
       <p>Select an uploaded movie to stream it from the local HLS origin server.</p>
       <div id="movie-list" class="movie-list"></div>
+
+      <section class="latency-panel" aria-labelledby="latency-title">
+        <div class="latency-header">
+          <h2 id="latency-title">Node latency</h2>
+          <button id="refresh-latency" class="refresh-button" type="button">Refresh</button>
+        </div>
+        <div id="latency-list" class="latency-list">
+          <p class="status">Checking node latency...</p>
+        </div>
+      </section>
     </section>
 
     <section class="panel player">
@@ -151,12 +302,15 @@
     const titleEl = document.getElementById("playing-title");
     const statusEl = document.getElementById("status");
     const videoEl = document.getElementById("video");
+    const latencyListEl = document.getElementById("latency-list");
+    const refreshLatencyEl = document.getElementById("refresh-latency");
     let hls;
+    let latencyLoading = false;
 
     function attachStream(movie) {
       const source = `/manifest/${movie.id}`;
       titleEl.textContent = movie.title;
-      statusEl.textContent = `${movie.genre || "Unknown genre"} • ${movie.release_year || "Unknown year"}`;
+      statusEl.textContent = `${movie.genre || "Unknown genre"} - ${movie.release_year || "Unknown year"}`;
 
       document.querySelectorAll(".movie-button").forEach((button) => {
         button.classList.toggle("active", Number(button.dataset.movieId) === movie.id);
@@ -191,14 +345,88 @@
 
       movies.forEach((movie) => {
         const button = document.createElement("button");
+        const title = document.createElement("strong");
+        const meta = document.createElement("span");
+
         button.className = "movie-button";
         button.dataset.movieId = movie.id;
-        button.innerHTML = `
-          <strong>${movie.title}</strong>
-          <span class="movie-meta">${movie.genre || "Unknown genre"} • ${movie.release_year || "Unknown year"}</span>
-        `;
+        title.textContent = movie.title;
+        meta.className = "movie-meta";
+        meta.textContent = `${movie.genre || "Unknown genre"} - ${movie.release_year || "Unknown year"}`;
+        button.append(title, meta);
         button.addEventListener("click", () => attachStream(movie));
         movieListEl.appendChild(button);
+      });
+    }
+
+    function latencyLevel(latencyMs, status) {
+      if (status !== "ok" || !Number.isFinite(latencyMs)) {
+        return "red";
+      }
+
+      if (latencyMs < 30) {
+        return "green";
+      }
+
+      if (latencyMs <= 70) {
+        return "amber";
+      }
+
+      return "red";
+    }
+
+    function renderLatency(nodes) {
+      latencyListEl.innerHTML = "";
+
+      if (!nodes.length) {
+        latencyListEl.innerHTML = '<p class="status">No latency data available.</p>';
+        return;
+      }
+
+      nodes.forEach((node) => {
+        const latency = Number(node.latency_ms);
+        const online = node.status === "ok" && Number.isFinite(latency);
+        const level = latencyLevel(latency, node.status);
+        const barWidth = online ? (Math.min(latency, 150) / 150) * 100 : 0;
+        const card = document.createElement("article");
+        const header = document.createElement("div");
+        const info = document.createElement("div");
+        const name = document.createElement("div");
+        const location = document.createElement("div");
+        const host = document.createElement("div");
+        const badge = document.createElement("span");
+        const reading = document.createElement("div");
+        const track = document.createElement("div");
+        const fill = document.createElement("div");
+
+        card.className = `latency-card ${online ? "" : "offline"}`;
+        header.className = "latency-card-header";
+        name.className = "latency-name";
+        location.className = "latency-location";
+        host.className = "latency-host";
+        badge.className = `latency-badge ${level}`;
+        reading.className = "latency-reading";
+        track.className = "latency-bar-track";
+        fill.className = `latency-bar-fill ${level}`;
+        fill.style.width = `${barWidth}%`;
+
+        name.textContent = node.name;
+        location.textContent = node.location || "Unknown location";
+        host.textContent = node.host || "Unknown host";
+        badge.textContent = online ? "online" : "offline";
+        reading.textContent = online ? `${latency.toFixed(1)} ms` : "Offline";
+
+        if (online) {
+          const suffix = document.createElement("span");
+          suffix.textContent = " RTT";
+          reading.appendChild(suffix);
+        }
+
+        info.append(name, location, host);
+        header.append(info, badge);
+        track.appendChild(fill);
+        card.append(header, reading, track);
+        latencyListEl.appendChild(card);
       });
     }
 
@@ -212,9 +440,45 @@
         : "Upload a file with curl, then refresh this page.";
     }
 
+    async function loadLatency() {
+      if (latencyLoading) {
+        return;
+      }
+
+      latencyLoading = true;
+      refreshLatencyEl.disabled = true;
+
+      try {
+        const response = await fetch("/latency/ping");
+        if (!response.ok) {
+          throw new Error("Latency request failed");
+        }
+
+        const nodes = await response.json();
+        renderLatency(nodes);
+      } finally {
+        latencyLoading = false;
+        refreshLatencyEl.disabled = false;
+      }
+    }
+
     loadMovies().catch(() => {
       statusEl.textContent = "Failed to load movies from the API.";
     });
+
+    refreshLatencyEl.addEventListener("click", () => {
+      loadLatency().catch(() => {
+        latencyListEl.innerHTML = '<p class="status">Failed to load node latency.</p>';
+      });
+    });
+
+    loadLatency().catch(() => {
+      latencyListEl.innerHTML = '<p class="status">Failed to load node latency.</p>';
+    });
+
+    setInterval(() => {
+      loadLatency().catch(() => {});
+    }, 10000);
   </script>
 </body>
 </html>

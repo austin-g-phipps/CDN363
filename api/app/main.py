@@ -1,5 +1,6 @@
 import asyncio
 import os
+import random
 import re
 import shutil
 import time
@@ -7,26 +8,85 @@ from pathlib import Path
 
 import aiofiles
 import psycopg2
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
 
+
+DB_USER = os.getenv("DB_USER", "admin")
+DB_PASSWORD = os.getenv("DB_PASSWORD", "yourpassword")
+DB_NAME = os.getenv("DB_NAME", "movie_cdn")
+
+BASE_DB_CONFIG = {
+    "user": DB_USER,
+    "password": DB_PASSWORD,
+    "dbname": DB_NAME,
+    "connect_timeout": int(os.getenv("DB_CONNECT_TIMEOUT", "2")),
+}
 
 DB_CONFIG = {
+    **BASE_DB_CONFIG,
     "host": os.getenv("DB_HOST", "cdn-origin"),
     "port": int(os.getenv("DB_PORT", "5432")),
-    "user": os.getenv("DB_USER", "admin"),
-    "password": os.getenv("DB_PASSWORD", "yourpassword"),
-    "dbname": os.getenv("DB_NAME", "movie_cdn"),
+}
+
+SUPERVISOR_DB_CONFIG = {
+    **BASE_DB_CONFIG,
+    "host": os.getenv("SUPERVISOR_HOST", "cdn-supervisor"),
+    "port": int(os.getenv("SUPERVISOR_PORT", "5432")),
+}
+
+NODE_DB_CONFIGS = {
+    2: {
+        **BASE_DB_CONFIG,
+        "host": os.getenv("NODE1_HOST", "cdn-node1"),
+        "port": int(os.getenv("NODE1_PORT", "5432")),
+    },
+    3: {
+        **BASE_DB_CONFIG,
+        "host": os.getenv("NODE2_HOST", "cdn-node2"),
+        "port": int(os.getenv("NODE2_PORT", "5432")),
+    },
+}
+
+ORIGIN_REGION_ID = 1
+EDGE_REGION_IDS = tuple(NODE_DB_CONFIGS.keys())
+
+REGION_PROFILES = {
+    1: {
+        "name": "Origin",
+        "location": "Local Docker host",
+        "host": DB_CONFIG["host"],
+        "base_latency_ms": 2,
+        "jitter_ms": 2,
+    },
+    2: {
+        "name": "US-West",
+        "location": "Los Angeles, CA",
+        "host": NODE_DB_CONFIGS[2]["host"],
+        "base_latency_ms": 15,
+        "jitter_ms": 5,
+    },
+    3: {
+        "name": "US-East",
+        "location": "New York, NY",
+        "host": NODE_DB_CONFIGS[3]["host"],
+        "base_latency_ms": 65,
+        "jitter_ms": 5,
+    },
 }
 
 VIDEO_DIR = Path(os.getenv("VIDEO_DIR", "/videos"))
 RAW_DIR = VIDEO_DIR / "raw"
 MOVIES_DIR = VIDEO_DIR / "movies"
+CACHE_DIR = VIDEO_DIR / "cache"
 
 RESOLUTIONS = [
+    {"label": "1080p", "width": 1920, "height": 1080, "bitrate_kbps": 5000},
     {"label": "720p", "width": 1280, "height": 720, "bitrate_kbps": 2500},
     {"label": "480p", "width": 854, "height": 480, "bitrate_kbps": 1200},
+    {"label": "360p", "width": 640, "height": 360, "bitrate_kbps": 600},
 ]
 
 CHUNK_INDEX_RE = re.compile(r"chunk_(\d+)\.ts$")
@@ -34,13 +94,45 @@ CHUNK_INDEX_RE = re.compile(r"chunk_(\d+)\.ts$")
 app = FastAPI(title="Mini Netflix CDN")
 
 
+class CacheEvictRequest(BaseModel):
+    region_id: int
+    movie_id: int
+
+
 def get_db_connection():
     return psycopg2.connect(**DB_CONFIG)
+
+
+def get_supervisor_connection():
+    return psycopg2.connect(**SUPERVISOR_DB_CONFIG)
+
+
+def get_node_connection(region_id: int):
+    config = NODE_DB_CONFIGS.get(region_id)
+    if config is None:
+        raise ValueError(f"Region {region_id} is not configured as an edge cache node")
+    return psycopg2.connect(**config)
+
+
+def get_region_connection(region_id: int):
+    if region_id == ORIGIN_REGION_ID:
+        return get_db_connection()
+    return get_node_connection(region_id)
+
+
+async def simulate_region_latency(region_id: int) -> float:
+    profile = REGION_PROFILES.get(region_id, REGION_PROFILES[ORIGIN_REGION_ID])
+    base_latency = profile["base_latency_ms"]
+    jitter = profile["jitter_ms"]
+    latency_ms = max(0.0, base_latency + random.uniform(-jitter, jitter))
+    await asyncio.sleep(latency_ms / 1000)
+    return latency_ms
 
 
 def ensure_directories() -> None:
     RAW_DIR.mkdir(parents=True, exist_ok=True)
     MOVIES_DIR.mkdir(parents=True, exist_ok=True)
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
 
 async def run_command(*args: str) -> str:
@@ -166,6 +258,331 @@ def get_master_manifest_path(movie_id: int) -> Path:
     return MOVIES_DIR / str(movie_id) / "master.m3u8"
 
 
+def get_movie_dir(movie_id: int) -> Path:
+    return MOVIES_DIR / str(movie_id)
+
+
+def get_cache_movie_dir(region_id: int, movie_id: int) -> Path:
+    return CACHE_DIR / str(region_id) / str(movie_id)
+
+
+def ensure_child_path(root: Path, *parts: str) -> Path:
+    resolved_root = root.resolve()
+    resolved_path = resolved_root.joinpath(*parts).resolve()
+    if not resolved_path.is_relative_to(resolved_root):
+        raise HTTPException(status_code=400, detail="Invalid media path")
+    return resolved_path
+
+
+def validate_cache_root(region_id: int, movie_id: int, local_path: str | None = None) -> Path:
+    expected_root = get_cache_movie_dir(region_id, movie_id).resolve()
+    if local_path:
+        candidate = Path(local_path)
+        if not candidate.is_absolute():
+            candidate = VIDEO_DIR / candidate
+        resolved_candidate = candidate.resolve()
+        if resolved_candidate != expected_root:
+            raise ValueError("Cache node local_path does not match the configured cache directory")
+        return resolved_candidate
+    return expected_root
+
+
+def parse_chunk_index(chunk_filename: str) -> int | None:
+    chunk_match = CHUNK_INDEX_RE.search(chunk_filename)
+    return int(chunk_match.group(1)) if chunk_match else None
+
+
+async def read_file_bytes(path: Path) -> bytes:
+    async with aiofiles.open(path, "rb") as chunk_file:
+        return await chunk_file.read()
+
+
+def get_cached_regions(movie_id: int) -> list[int]:
+    connection = get_supervisor_connection()
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT region_id
+                FROM cache_status
+                WHERE movie_id = %s
+                  AND is_cached = TRUE
+                ORDER BY last_hit DESC NULLS LAST, cached_at ASC NULLS LAST
+                """,
+                (movie_id,),
+            )
+            return [row[0] for row in cursor.fetchall() if row[0] in EDGE_REGION_IDS]
+    finally:
+        connection.close()
+
+
+def get_node_cached_local_path(region_id: int, movie_id: int) -> str | None:
+    connection = get_node_connection(region_id)
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT local_path
+                FROM cache_nodes
+                WHERE region_id = %s
+                  AND movie_id = %s
+                """,
+                (region_id, movie_id),
+            )
+            row = cursor.fetchone()
+            return row[0] if row else None
+    finally:
+        connection.close()
+
+
+def safe_mark_cache_uncached(region_id: int, movie_id: int) -> None:
+    try:
+        mark_cache_uncached(region_id, movie_id)
+    except Exception as exc:
+        print(f"Failed to mark cache stale for region {region_id}, movie {movie_id}: {exc}")
+
+
+def find_cached_chunk(movie_id: int, resolution: str, chunk_filename: str) -> tuple[int, Path] | None:
+    for region_id in get_cached_regions(movie_id):
+        try:
+            local_path = get_node_cached_local_path(region_id, movie_id)
+        except Exception as exc:
+            print(f"Failed to inspect cache node {region_id} for movie {movie_id}: {exc}")
+            safe_mark_cache_uncached(region_id, movie_id)
+            continue
+
+        if not local_path:
+            safe_mark_cache_uncached(region_id, movie_id)
+            continue
+
+        try:
+            cache_root = validate_cache_root(region_id, movie_id, local_path)
+        except ValueError:
+            safe_mark_cache_uncached(region_id, movie_id)
+            continue
+
+        chunk_path = ensure_child_path(cache_root, resolution, chunk_filename)
+        if chunk_path.exists():
+            return region_id, chunk_path
+
+        safe_mark_cache_uncached(region_id, movie_id)
+
+    return None
+
+
+def log_origin_access(movie_id: int, response_ms: int, chunk_index: int | None) -> None:
+    connection = get_db_connection()
+    try:
+        with connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    INSERT INTO access_logs (movie_id, region_id, served_from, response_ms, chunk_index)
+                    VALUES (%s, %s, %s, %s, %s)
+                    """,
+                    (movie_id, ORIGIN_REGION_ID, "origin", response_ms, chunk_index),
+                )
+    finally:
+        connection.close()
+
+
+def log_cache_hit(region_id: int, movie_id: int, response_ms: int, chunk_index: int | None) -> None:
+    node_connection = get_node_connection(region_id)
+    try:
+        with node_connection:
+            with node_connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    INSERT INTO access_logs (movie_id, region_id, served_from, response_ms, chunk_index)
+                    VALUES (%s, %s, %s, %s, %s)
+                    """,
+                    (movie_id, region_id, "cache", response_ms, chunk_index),
+                )
+                cursor.execute(
+                    """
+                    UPDATE cache_nodes
+                    SET last_accessed = NOW(),
+                        hit_count = hit_count + 1
+                    WHERE region_id = %s
+                      AND movie_id = %s
+                    """,
+                    (region_id, movie_id),
+                )
+    finally:
+        node_connection.close()
+
+    supervisor_connection = get_supervisor_connection()
+    try:
+        with supervisor_connection:
+            with supervisor_connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    INSERT INTO cache_status (region_id, movie_id, is_cached, cached_at, last_hit, hit_count)
+                    VALUES (%s, %s, TRUE, NOW(), NOW(), 1)
+                    ON CONFLICT (region_id, movie_id)
+                    DO UPDATE SET
+                        is_cached = TRUE,
+                        last_hit = NOW(),
+                        hit_count = cache_status.hit_count + 1
+                    """,
+                    (region_id, movie_id),
+                )
+    finally:
+        supervisor_connection.close()
+
+
+def mark_cache_cached(region_id: int, movie_id: int) -> None:
+    connection = get_supervisor_connection()
+    try:
+        with connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    INSERT INTO cache_status (region_id, movie_id, is_cached, cached_at, hit_count)
+                    VALUES (%s, %s, TRUE, NOW(), 0)
+                    ON CONFLICT (region_id, movie_id)
+                    DO UPDATE SET
+                        is_cached = TRUE,
+                        cached_at = CASE
+                            WHEN cache_status.is_cached THEN cache_status.cached_at
+                            ELSE NOW()
+                        END
+                    """,
+                    (region_id, movie_id),
+                )
+    finally:
+        connection.close()
+
+
+def mark_cache_uncached(region_id: int, movie_id: int) -> None:
+    connection = get_supervisor_connection()
+    try:
+        with connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    INSERT INTO cache_status (region_id, movie_id, is_cached, cached_at, last_hit, hit_count)
+                    VALUES (%s, %s, FALSE, NULL, NULL, 0)
+                    ON CONFLICT (region_id, movie_id)
+                    DO UPDATE SET
+                        is_cached = FALSE,
+                        cached_at = NULL,
+                        last_hit = NULL,
+                        hit_count = 0
+                    """,
+                    (region_id, movie_id),
+                )
+    finally:
+        connection.close()
+
+
+def upsert_node_cache(region_id: int, movie_id: int, local_path: Path) -> None:
+    connection = get_node_connection(region_id)
+    try:
+        with connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    INSERT INTO cache_nodes (region_id, movie_id, local_path, cached_at, last_accessed)
+                    VALUES (%s, %s, %s, NOW(), NOW())
+                    ON CONFLICT (region_id, movie_id)
+                    DO UPDATE SET
+                        local_path = EXCLUDED.local_path,
+                        cached_at = NOW(),
+                        last_accessed = NOW()
+                    """,
+                    (region_id, movie_id, local_path.as_posix()),
+                )
+    finally:
+        connection.close()
+
+
+def copy_movie_directory(source: Path, destination: Path) -> None:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(source, destination, dirs_exist_ok=True)
+
+
+async def populate_cache_for_movie(movie_id: int) -> None:
+    source_dir = get_movie_dir(movie_id)
+    if not source_dir.exists():
+        return
+
+    for region_id in EDGE_REGION_IDS:
+        try:
+            cache_dir = get_cache_movie_dir(region_id, movie_id)
+            await asyncio.to_thread(copy_movie_directory, source_dir, cache_dir)
+            upsert_node_cache(region_id, movie_id, cache_dir)
+            mark_cache_cached(region_id, movie_id)
+        except Exception as exc:
+            print(f"Failed to populate cache for region {region_id}, movie {movie_id}: {exc}")
+            try:
+                mark_cache_uncached(region_id, movie_id)
+            except Exception as status_exc:
+                print(f"Failed to mark cache miss for region {region_id}, movie {movie_id}: {status_exc}")
+
+
+def delete_cache_directory(path: Path) -> None:
+    if path.is_dir():
+        shutil.rmtree(path)
+    elif path.exists():
+        path.unlink()
+
+
+def fetch_movie_titles(movie_ids: list[int]) -> dict[int, str]:
+    if not movie_ids:
+        return {}
+
+    connection = get_db_connection()
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT id, title
+                FROM movies
+                WHERE id = ANY(%s)
+                """,
+                (movie_ids,),
+            )
+            return {row[0]: row[1] for row in cursor.fetchall()}
+    finally:
+        connection.close()
+
+
+def ping_region_database(region_id: int) -> float:
+    started = time.perf_counter()
+    connection = get_region_connection(region_id)
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT 1")
+            cursor.fetchone()
+    finally:
+        connection.close()
+
+    return (time.perf_counter() - started) * 1000
+
+
+async def ping_region(region_id: int) -> dict:
+    profile = REGION_PROFILES[region_id]
+    result = {
+        "region_id": region_id,
+        "name": profile["name"],
+        "location": profile["location"],
+        "host": profile["host"],
+        "latency_ms": None,
+        "status": "unreachable",
+    }
+
+    try:
+        database_latency_ms = await asyncio.to_thread(ping_region_database, region_id)
+        simulated_latency_ms = await simulate_region_latency(region_id)
+    except Exception:
+        return result
+
+    result["latency_ms"] = round(database_latency_ms + simulated_latency_ms, 1)
+    result["status"] = "ok"
+    return result
+
+
 @app.on_event("startup")
 async def startup_event() -> None:
     ensure_directories()
@@ -244,40 +661,140 @@ async def get_manifest(movie_id: int):
 
 @app.get("/stream/{movie_id}/{resolution}/index.m3u8")
 async def get_resolution_playlist(movie_id: int, resolution: str):
-    playlist_path = MOVIES_DIR / str(movie_id) / resolution / "index.m3u8"
+    playlist_path = ensure_child_path(get_movie_dir(movie_id), resolution, "index.m3u8")
     if not playlist_path.exists():
         raise HTTPException(status_code=404, detail="Playlist not found")
     return FileResponse(playlist_path, media_type="application/vnd.apple.mpegurl")
 
 
 @app.get("/stream/{movie_id}/{resolution}/{chunk_filename}")
-async def get_chunk(movie_id: int, resolution: str, chunk_filename: str):
-    chunk_path = MOVIES_DIR / str(movie_id) / resolution / chunk_filename
-    if not chunk_path.exists():
+async def get_chunk(
+    movie_id: int,
+    resolution: str,
+    chunk_filename: str,
+    background_tasks: BackgroundTasks,
+):
+    chunk_index = parse_chunk_index(chunk_filename)
+    started = time.perf_counter()
+
+    cached_chunk = find_cached_chunk(movie_id, resolution, chunk_filename)
+    if cached_chunk:
+        region_id, chunk_path = cached_chunk
+        chunk_content = await read_file_bytes(chunk_path)
+        await simulate_region_latency(region_id)
+        response_ms = int((time.perf_counter() - started) * 1000)
+        log_cache_hit(region_id, movie_id, response_ms, chunk_index)
+        return Response(content=chunk_content, media_type="video/mp2t")
+
+    origin_chunk_path = ensure_child_path(get_movie_dir(movie_id), resolution, chunk_filename)
+    if not origin_chunk_path.exists():
         raise HTTPException(status_code=404, detail="Chunk not found")
 
-    started = time.perf_counter()
-    async with aiofiles.open(chunk_path, "rb") as chunk_file:
-        chunk_content = await chunk_file.read()
-    chunk_match = CHUNK_INDEX_RE.search(chunk_filename)
-    chunk_index = int(chunk_match.group(1)) if chunk_match else None
+    chunk_content = await read_file_bytes(origin_chunk_path)
+    await simulate_region_latency(ORIGIN_REGION_ID)
     response_ms = int((time.perf_counter() - started) * 1000)
+    log_origin_access(movie_id, response_ms, chunk_index)
+    background_tasks.add_task(populate_cache_for_movie, movie_id)
 
-    connection = get_db_connection()
+    return Response(content=chunk_content, media_type="video/mp2t")
+
+
+@app.get("/cache/status")
+async def get_cache_status():
+    connection = get_supervisor_connection()
     try:
-        with connection:
-            with connection.cursor() as cursor:
-                cursor.execute(
-                    """
-                    INSERT INTO access_logs (movie_id, region_id, served_from, response_ms, chunk_index)
-                    VALUES (%s, %s, %s, %s, %s)
-                    """,
-                    (movie_id, 1, "origin", response_ms, chunk_index),
-                )
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT
+                    cs.region_id,
+                    r.name,
+                    cs.movie_id,
+                    cs.is_cached,
+                    cs.cached_at,
+                    cs.last_hit,
+                    cs.hit_count
+                FROM cache_status cs
+                JOIN regions r ON r.id = cs.region_id
+                ORDER BY cs.movie_id, cs.region_id
+                """
+            )
+            rows = cursor.fetchall()
     finally:
         connection.close()
 
-    return Response(content=chunk_content, media_type="video/mp2t")
+    titles = fetch_movie_titles([row[2] for row in rows])
+    return JSONResponse(
+        [
+            {
+                "region_id": row[0],
+                "region_name": row[1],
+                "movie_id": row[2],
+                "movie_title": titles.get(row[2]),
+                "is_cached": row[3],
+                "cached_at": row[4].isoformat() if row[4] else None,
+                "last_hit": row[5].isoformat() if row[5] else None,
+                "hit_count": row[6],
+            }
+            for row in rows
+        ]
+    )
+
+
+@app.post("/cache/evict")
+async def evict_cache(request: CacheEvictRequest):
+    if request.region_id not in EDGE_REGION_IDS:
+        raise HTTPException(status_code=400, detail="region_id must be an edge cache region")
+
+    local_path_value = None
+    node_connection = get_node_connection(request.region_id)
+    try:
+        with node_connection:
+            with node_connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    SELECT local_path
+                    FROM cache_nodes
+                    WHERE region_id = %s
+                      AND movie_id = %s
+                    """,
+                    (request.region_id, request.movie_id),
+                )
+                row = cursor.fetchone()
+                local_path_value = row[0] if row else None
+
+                cursor.execute(
+                    """
+                    DELETE FROM cache_nodes
+                    WHERE region_id = %s
+                      AND movie_id = %s
+                    """,
+                    (request.region_id, request.movie_id),
+                )
+    finally:
+        node_connection.close()
+
+    try:
+        cache_path = validate_cache_root(request.region_id, request.movie_id, local_path_value)
+    except ValueError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+    await asyncio.to_thread(delete_cache_directory, cache_path)
+    mark_cache_uncached(request.region_id, request.movie_id)
+
+    return {
+        "region_id": request.region_id,
+        "movie_id": request.movie_id,
+        "evicted": True,
+    }
+
+
+@app.get("/latency/ping")
+async def get_latency_ping():
+    region_pings = await asyncio.gather(
+        *(ping_region(region_id) for region_id in REGION_PROFILES)
+    )
+    return JSONResponse(region_pings)
 
 
 @app.get("/movies")
