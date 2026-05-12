@@ -1,118 +1,176 @@
 services:
-  origin:
+  cdn-origin-db:
     image: postgres:16-alpine
-    container_name: cdn-origin
+    container_name: cdn-origin-db
     environment:
       POSTGRES_USER: admin
       POSTGRES_PASSWORD: yourpassword
       POSTGRES_DB: movie_cdn
-    ports:
-      - "5433:5432"
     volumes:
-      - origin-data:/var/lib/postgresql/data
-      - ./init.sql:/docker-entrypoint-initdb.d/init.sql
-      - video-storage:/videos
+      - ./init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U admin -d movie_cdn"]
       interval: 10s
       timeout: 5s
       retries: 5
+    networks:
+      - cdn-network
 
-  node1:
+  cdn-edge-west-db:
     image: postgres:16-alpine
-    container_name: cdn-node1
+    container_name: cdn-edge-west-db
     environment:
       POSTGRES_USER: admin
       POSTGRES_PASSWORD: yourpassword
       POSTGRES_DB: movie_cdn
-    ports:
-      - "5434:5432"
     volumes:
-      - node1-data:/var/lib/postgresql/data
-      - ./init.sql:/docker-entrypoint-initdb.d/init.sql
-      - video-storage:/videos:ro
+      - ./init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+      - ./init-scripts/edge_extensions.sql:/docker-entrypoint-initdb.d/02-edge-extensions.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U admin -d movie_cdn"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - cdn-network
+
+  cdn-edge-east-db:
+    image: postgres:16-alpine
+    container_name: cdn-edge-east-db
+    environment:
+      POSTGRES_USER: admin
+      POSTGRES_PASSWORD: yourpassword
+      POSTGRES_DB: movie_cdn
+    volumes:
+      - ./init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+      - ./init-scripts/edge_extensions.sql:/docker-entrypoint-initdb.d/02-edge-extensions.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U admin -d movie_cdn"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - cdn-network
+
+  cdn-supervisor-db:
+    image: postgres:16-alpine
+    container_name: cdn-supervisor-db
+    environment:
+      POSTGRES_USER: admin
+      POSTGRES_PASSWORD: yourpassword
+      POSTGRES_DB: movie_cdn
+    volumes:
+      - ./supervisor.sql:/docker-entrypoint-initdb.d/01-supervisor.sql:ro
+      - ./init-scripts/supervisor_extensions.sql:/docker-entrypoint-initdb.d/02-supervisor-extensions.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U admin -d movie_cdn"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - cdn-network
+
+  cdn-origin-api:
+    build: ./services/origin
+    container_name: cdn-origin-api
+    environment:
+      ORIGIN_DB_HOST: cdn-origin-db
+      ORIGIN_DB_NAME: movie_cdn
+      ORIGIN_DB_USER: admin
+      ORIGIN_DB_PASSWORD: yourpassword
+    volumes:
+      - origin-data:/data
     depends_on:
-      origin:
+      cdn-origin-db:
         condition: service_healthy
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U admin -d movie_cdn"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
+    networks:
+      - cdn-network
 
-  node2:
-    image: postgres:16-alpine
-    container_name: cdn-node2
+  cdn-edge-west-api:
+    build: ./services/edge
+    container_name: cdn-edge-west-api
     environment:
-      POSTGRES_USER: admin
-      POSTGRES_PASSWORD: yourpassword
-      POSTGRES_DB: movie_cdn
-    ports:
-      - "5435:5432"
+      EDGE_DB_HOST: cdn-edge-west-db
+      EDGE_DB_NAME: movie_cdn
+      EDGE_DB_USER: admin
+      EDGE_DB_PASSWORD: yourpassword
+      ORIGIN_API_URL: http://cdn-origin-api:8000
+      REGION: west
+      LATENCY_MS: 20
     volumes:
-      - node2-data:/var/lib/postgresql/data
-      - ./init.sql:/docker-entrypoint-initdb.d/init.sql
-      - video-storage:/videos:ro
+      - edge-west-cache:/cache
     depends_on:
-      origin:
+      cdn-edge-west-db:
         condition: service_healthy
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U admin -d movie_cdn"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
+      cdn-origin-api:
+        condition: service_started
+    networks:
+      - cdn-network
 
-  supervisor:
-    image: postgres:16-alpine
-    container_name: cdn-supervisor
+  cdn-edge-east-api:
+    build: ./services/edge
+    container_name: cdn-edge-east-api
     environment:
-      POSTGRES_USER: admin
-      POSTGRES_PASSWORD: yourpassword
-      POSTGRES_DB: movie_cdn
-    ports:
-      - "5436:5432"
+      EDGE_DB_HOST: cdn-edge-east-db
+      EDGE_DB_NAME: movie_cdn
+      EDGE_DB_USER: admin
+      EDGE_DB_PASSWORD: yourpassword
+      ORIGIN_API_URL: http://cdn-origin-api:8000
+      REGION: east
+      LATENCY_MS: 80
     volumes:
-      - supervisor-data:/var/lib/postgresql/data
-      - ./supervisor.sql:/docker-entrypoint-initdb.d/supervisor.sql
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U admin -d movie_cdn"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-
-  api:
-    build: ./api
-    container_name: cdn-api
-    ports:
-      - "8000:8000"
-    volumes:
-      - video-storage:/videos
-    environment:
-      DB_HOST: cdn-origin
-      DB_PORT: 5432
-      DB_USER: admin
-      DB_PASSWORD: yourpassword
-      DB_NAME: movie_cdn
-      SUPERVISOR_HOST: cdn-supervisor
-      SUPERVISOR_PORT: 5432
-      NODE1_HOST: cdn-node1
-      NODE1_PORT: 5432
-      NODE2_HOST: cdn-node2
-      NODE2_PORT: 5432
-      VIDEO_DIR: /videos
+      - edge-east-cache:/cache
     depends_on:
-      origin:
+      cdn-edge-east-db:
         condition: service_healthy
-      node1:
+      cdn-origin-api:
+        condition: service_started
+    networks:
+      - cdn-network
+
+  cdn-supervisor-api:
+    build: ./services/supervisor
+    container_name: cdn-supervisor-api
+    ports:
+      - "8001:8000"
+    environment:
+      SUPERVISOR_DB_HOST: cdn-supervisor-db
+      SUPERVISOR_DB_NAME: movie_cdn
+      SUPERVISOR_DB_USER: admin
+      SUPERVISOR_DB_PASSWORD: yourpassword
+      EDGE_WEST_URL: http://cdn-edge-west-api:8000
+      EDGE_EAST_URL: http://cdn-edge-east-api:8000
+      NGINX_CONFIG_PATH: /nginx-config/upstream.conf
+      NGINX_RELOAD_URL: http://cdn-router:9000/reload
+    volumes:
+      - nginx-upstream-config:/nginx-config
+    depends_on:
+      cdn-supervisor-db:
         condition: service_healthy
-      node2:
-        condition: service_healthy
-      supervisor:
-        condition: service_healthy
+    networks:
+      - cdn-network
+
+  cdn-router:
+    build: ./services/router
+    container_name: cdn-router
+    ports:
+      - "80:80"
+      - "8000:80"
+    volumes:
+      - nginx-upstream-config:/etc/nginx/conf.d
+    depends_on:
+      cdn-edge-west-api:
+        condition: service_started
+      cdn-edge-east-api:
+        condition: service_started
+    networks:
+      - cdn-network
+
+networks:
+  cdn-network:
 
 volumes:
   origin-data:
-  node1-data:
-  node2-data:
-  supervisor-data:
-  video-storage:
+  edge-west-cache:
+  edge-east-cache:
+  nginx-upstream-config:
