@@ -1,0 +1,816 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>CDN Video Console</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/hls.js/1.5.17/hls.min.js"></script>
+  <style>
+    :root {
+      --bg: #f4f6f8;
+      --surface: #ffffff;
+      --surface-2: #eef3f8;
+      --line: #ccd6e2;
+      --text: #17202e;
+      --muted: #627084;
+      --blue: #1f62c4;
+      --green: #17825a;
+      --amber: #b86f11;
+      --red: #b24040;
+      --purple: #7048a8;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: "Segoe UI", Arial, sans-serif;
+      color: var(--text);
+      background: var(--bg);
+    }
+
+    button,
+    input {
+      font: inherit;
+    }
+
+    .app {
+      min-height: 100vh;
+      display: grid;
+      grid-template-columns: 340px minmax(0, 1fr);
+    }
+
+    .sidebar {
+      border-right: 1px solid var(--line);
+      background: #fff;
+      padding: 18px;
+      overflow: auto;
+    }
+
+    .brand {
+      margin: 0 0 16px;
+      font-size: 1.35rem;
+      letter-spacing: 0;
+    }
+
+    .section {
+      padding: 14px;
+      margin-bottom: 14px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: var(--surface);
+    }
+
+    .section h2 {
+      margin: 0 0 12px;
+      font-size: 0.95rem;
+    }
+
+    .upload-grid {
+      display: grid;
+      gap: 9px;
+    }
+
+    label {
+      display: grid;
+      gap: 5px;
+      color: var(--muted);
+      font-size: 0.82rem;
+    }
+
+    input {
+      width: 100%;
+      min-height: 36px;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      padding: 7px 9px;
+      color: var(--text);
+      background: #fff;
+    }
+
+    input[type="file"] {
+      padding: 6px;
+    }
+
+    .button {
+      min-height: 36px;
+      border: 1px solid #1b559f;
+      border-radius: 6px;
+      padding: 8px 11px;
+      color: #fff;
+      background: var(--blue);
+      cursor: pointer;
+    }
+
+    .button.secondary {
+      color: var(--text);
+      border-color: var(--line);
+      background: #fff;
+    }
+
+    .button:disabled {
+      cursor: wait;
+      opacity: 0.65;
+    }
+
+    .muted {
+      color: var(--muted);
+      font-size: 0.86rem;
+    }
+
+    .movie-list {
+      display: grid;
+      gap: 8px;
+    }
+
+    .movie-button {
+      width: 100%;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 10px;
+      text-align: left;
+      background: #fff;
+      cursor: pointer;
+    }
+
+    .movie-button.active {
+      border-color: var(--blue);
+      background: #eaf2ff;
+    }
+
+    .movie-button:disabled {
+      cursor: not-allowed;
+      opacity: 0.58;
+    }
+
+    .movie-title {
+      display: block;
+      font-weight: 700;
+    }
+
+    .movie-meta {
+      display: block;
+      margin-top: 2px;
+      color: var(--muted);
+      font-size: 0.82rem;
+    }
+
+    .main {
+      padding: 18px;
+      overflow: auto;
+    }
+
+    .toolbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+
+    .toolbar h1 {
+      margin: 0;
+      font-size: 1.45rem;
+    }
+
+    .region-toggle {
+      display: inline-flex;
+      gap: 4px;
+      padding: 4px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: #fff;
+    }
+
+    .region-toggle button {
+      min-width: 76px;
+      border: 0;
+      border-radius: 6px;
+      padding: 8px 10px;
+      color: var(--muted);
+      background: transparent;
+      cursor: pointer;
+    }
+
+    .region-toggle button.active {
+      color: #fff;
+      background: var(--blue);
+    }
+
+    .dashboard {
+      display: grid;
+      grid-template-columns: minmax(0, 1.5fr) minmax(360px, 0.9fr);
+      gap: 14px;
+    }
+
+    .panel {
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: var(--surface);
+      overflow: hidden;
+    }
+
+    .panel-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      padding: 13px 14px;
+      border-bottom: 1px solid var(--line);
+      background: var(--surface-2);
+    }
+
+    .panel-header h2 {
+      margin: 0;
+      font-size: 1rem;
+    }
+
+    .panel-body {
+      padding: 14px;
+    }
+
+    video {
+      display: block;
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      background: #05070a;
+    }
+
+    .status-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 10px;
+      margin-top: 14px;
+    }
+
+    .metric {
+      min-height: 78px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 11px;
+      background: #fff;
+    }
+
+    .metric-value {
+      display: block;
+      font-size: 1.25rem;
+      font-weight: 800;
+    }
+
+    .metric-label {
+      display: block;
+      margin-top: 4px;
+      color: var(--muted);
+      font-size: 0.78rem;
+    }
+
+    .ok {
+      color: var(--green);
+    }
+
+    .warn {
+      color: var(--amber);
+    }
+
+    .bad {
+      color: var(--red);
+    }
+
+    .node-list,
+    .trace-list {
+      display: grid;
+      gap: 9px;
+    }
+
+    .node-row {
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 11px;
+      background: #fff;
+    }
+
+    .node-top {
+      display: flex;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 7px;
+    }
+
+    .node-name {
+      font-weight: 800;
+      text-transform: capitalize;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      min-height: 22px;
+      border-radius: 999px;
+      padding: 2px 8px;
+      color: #fff;
+      font-size: 0.75rem;
+      font-weight: 700;
+      background: var(--muted);
+    }
+
+    .pill.ok {
+      background: var(--green);
+      color: #fff;
+    }
+
+    .pill.warn {
+      background: var(--amber);
+      color: #fff;
+    }
+
+    .pill.bad {
+      background: var(--red);
+      color: #fff;
+    }
+
+    .progress {
+      height: 8px;
+      overflow: hidden;
+      border-radius: 999px;
+      background: #e4eaf1;
+    }
+
+    .progress span {
+      display: block;
+      height: 100%;
+      width: 0;
+      background: var(--green);
+      transition: width 0.2s ease;
+    }
+
+    .trace-row {
+      display: grid;
+      grid-template-columns: 68px 80px 90px 1fr 92px;
+      gap: 8px;
+      align-items: center;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 9px;
+      background: #fff;
+      font-size: 0.84rem;
+    }
+
+    .trace-row strong {
+      font-family: Consolas, monospace;
+    }
+
+    @media (max-width: 1120px) {
+      .app {
+        grid-template-columns: 1fr;
+      }
+
+      .dashboard {
+        grid-template-columns: 1fr;
+      }
+
+      .status-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+
+    @media (max-width: 680px) {
+      .toolbar {
+        align-items: stretch;
+        flex-direction: column;
+      }
+
+      .region-toggle {
+        width: 100%;
+      }
+
+      .region-toggle button {
+        flex: 1;
+      }
+
+      .status-grid,
+      .trace-row {
+        grid-template-columns: 1fr;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main class="app">
+    <aside class="sidebar">
+      <h1 class="brand">CDN Video Console</h1>
+
+      <section class="section">
+        <h2>Upload</h2>
+        <form id="upload-form" class="upload-grid">
+          <label>
+            File
+            <input id="file" name="file" type="file" accept="video/*" required>
+          </label>
+          <label>
+            Title
+            <input id="title" name="title" type="text" placeholder="Lecture clip" required>
+          </label>
+          <label>
+            Genre
+            <input id="genre" name="genre" type="text" placeholder="Demo">
+          </label>
+          <label>
+            Year
+            <input id="release-year" name="release_year" type="number" min="1888" max="2100" value="2026" required>
+          </label>
+          <button id="upload-button" class="button" type="submit">Upload and transcode</button>
+          <div id="upload-status" class="muted"></div>
+        </form>
+      </section>
+
+      <section class="section">
+        <h2>Movies</h2>
+        <div id="movie-list" class="movie-list">
+          <div class="muted">Loading...</div>
+        </div>
+      </section>
+    </aside>
+
+    <section class="main">
+      <div class="toolbar">
+        <div>
+          <h1 id="page-title">Choose a movie</h1>
+          <div id="page-subtitle" class="muted">West and east edges cache independently.</div>
+        </div>
+        <div class="region-toggle" aria-label="Playback region">
+          <button id="west-button" type="button" class="active">West</button>
+          <button id="east-button" type="button">East</button>
+        </div>
+      </div>
+
+      <div class="dashboard">
+        <section class="panel">
+          <div class="panel-header">
+            <h2>Player</h2>
+            <span id="active-server" class="pill ok">west edge</span>
+          </div>
+          <video id="video" controls></video>
+          <div class="panel-body">
+            <div class="status-grid">
+              <div class="metric">
+                <span id="cache-state" class="metric-value warn">No movie</span>
+                <span class="metric-label">Selected edge cache</span>
+              </div>
+              <div class="metric">
+                <span id="simulated-ping" class="metric-value">-</span>
+                <span class="metric-label">Simulated ping</span>
+              </div>
+              <div class="metric">
+                <span id="route-state" class="metric-value">-</span>
+                <span class="metric-label">Current route</span>
+              </div>
+              <div class="metric">
+                <span id="chunk-count" class="metric-value">0</span>
+                <span class="metric-label">Movie chunks</span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-header">
+            <h2>Edges</h2>
+            <button id="refresh-button" class="button secondary" type="button">Refresh</button>
+          </div>
+          <div class="panel-body">
+            <div id="node-list" class="node-list"></div>
+          </div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-header">
+            <h2>Recent chunk requests</h2>
+            <span id="trace-count" class="muted">0 rows</span>
+          </div>
+          <div class="panel-body">
+            <div id="trace-list" class="trace-list"></div>
+          </div>
+        </section>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const state = {
+      region: "west",
+      movies: [],
+      movie: null,
+      movieDetail: null,
+      edgeStatus: { west: null, east: null },
+      hls: null,
+      timer: null,
+    };
+
+    const movieList = document.getElementById("movie-list");
+    const uploadForm = document.getElementById("upload-form");
+    const uploadButton = document.getElementById("upload-button");
+    const uploadStatus = document.getElementById("upload-status");
+    const pageTitle = document.getElementById("page-title");
+    const pageSubtitle = document.getElementById("page-subtitle");
+    const video = document.getElementById("video");
+    const activeServer = document.getElementById("active-server");
+    const cacheState = document.getElementById("cache-state");
+    const simulatedPing = document.getElementById("simulated-ping");
+    const routeState = document.getElementById("route-state");
+    const chunkCount = document.getElementById("chunk-count");
+    const nodeList = document.getElementById("node-list");
+    const traceList = document.getElementById("trace-list");
+    const traceCount = document.getElementById("trace-count");
+    const refreshButton = document.getElementById("refresh-button");
+    const westButton = document.getElementById("west-button");
+    const eastButton = document.getElementById("east-button");
+
+    function endpoint(path) {
+      return path;
+    }
+
+    async function getJson(path) {
+      const response = await fetch(endpoint(path));
+      if (!response.ok) {
+        throw new Error(`${path} returned ${response.status}`);
+      }
+      return response.json();
+    }
+
+    function movieChunkIds() {
+      if (!state.movieDetail) {
+        return [];
+      }
+      return state.movieDetail.resolutions.flatMap((resolution) =>
+        resolution.chunks.map((chunk) => String(chunk.id))
+      );
+    }
+
+    function selectedEdgeStatus() {
+      return state.edgeStatus[state.region];
+    }
+
+    function cachedCountFor(region) {
+      const status = state.edgeStatus[region];
+      const ids = new Set(movieChunkIds());
+      if (!status || !ids.size) {
+        return 0;
+      }
+      return status.cached_chunks.filter((chunkId) => ids.has(String(chunkId))).length;
+    }
+
+    function playable(movie) {
+      return Boolean(movie.manifest_path);
+    }
+
+    function formatBytes(bytes) {
+      if (!Number.isFinite(bytes) || bytes <= 0) {
+        return "0 B";
+      }
+      const units = ["B", "KB", "MB", "GB"];
+      let value = bytes;
+      let index = 0;
+      while (value >= 1024 && index < units.length - 1) {
+        value /= 1024;
+        index += 1;
+      }
+      return `${value.toFixed(index === 0 ? 0 : 1)} ${units[index]}`;
+    }
+
+    function renderMovies() {
+      movieList.innerHTML = "";
+      if (!state.movies.length) {
+        movieList.innerHTML = '<div class="muted">No uploaded movies yet.</div>';
+        return;
+      }
+
+      state.movies.forEach((movie) => {
+        const button = document.createElement("button");
+        const title = document.createElement("span");
+        const meta = document.createElement("span");
+        button.type = "button";
+        button.className = "movie-button";
+        button.disabled = !playable(movie);
+        button.classList.toggle("active", state.movie?.id === movie.id);
+        title.className = "movie-title";
+        meta.className = "movie-meta";
+        title.textContent = movie.title;
+        meta.textContent = playable(movie)
+          ? `${movie.genre || "Uncategorized"} · ${movie.release_year || "Unknown year"}`
+          : "Demo chunk only";
+        button.append(title, meta);
+        button.addEventListener("click", () => selectMovie(movie.id));
+        movieList.appendChild(button);
+      });
+    }
+
+    function renderRegionButtons() {
+      westButton.classList.toggle("active", state.region === "west");
+      eastButton.classList.toggle("active", state.region === "east");
+      activeServer.textContent = `${state.region} edge`;
+    }
+
+    function renderMetrics() {
+      const ids = movieChunkIds();
+      const total = ids.length;
+      const cached = cachedCountFor(state.region);
+      const status = selectedEdgeStatus();
+      const complete = total > 0 && cached >= total;
+
+      chunkCount.textContent = String(total);
+      cacheState.textContent = total ? `${cached}/${total}` : "No movie";
+      cacheState.className = `metric-value ${complete ? "ok" : cached ? "warn" : "bad"}`;
+      simulatedPing.textContent = status ? `${status.latency_ms} ms` : "-";
+      routeState.textContent = state.movie ? `${state.region} edge` : "-";
+      pageTitle.textContent = state.movie?.title || "Choose a movie";
+      pageSubtitle.textContent = state.movie
+        ? `${state.movie.genre || "Uncategorized"} · ${state.movie.release_year || "Unknown year"}`
+        : "West and east edges cache independently.";
+      renderRegionButtons();
+    }
+
+    function renderNodes() {
+      nodeList.innerHTML = "";
+      ["west", "east"].forEach((region) => {
+        const status = state.edgeStatus[region];
+        const ids = movieChunkIds();
+        const total = ids.length;
+        const cached = cachedCountFor(region);
+        const percent = total ? Math.round((cached / total) * 100) : 0;
+        const row = document.createElement("article");
+        const top = document.createElement("div");
+        const name = document.createElement("div");
+        const badge = document.createElement("span");
+        const meta = document.createElement("div");
+        const progress = document.createElement("div");
+        const fill = document.createElement("span");
+
+        row.className = "node-row";
+        top.className = "node-top";
+        name.className = "node-name";
+        badge.className = `pill ${status ? "ok" : "bad"}`;
+        meta.className = "muted";
+        progress.className = "progress";
+        name.textContent = region;
+        badge.textContent = status ? "online" : "offline";
+        meta.textContent = status
+          ? `${status.latency_ms} ms · ${cached}/${total || 0} selected chunks · ${formatBytes(status.total_bytes)} total cache`
+          : "No status";
+        fill.style.width = `${percent}%`;
+        progress.appendChild(fill);
+        top.append(name, badge);
+        row.append(top, meta, progress);
+        nodeList.appendChild(row);
+      });
+    }
+
+    function renderTrace(entries) {
+      traceList.innerHTML = "";
+      traceCount.textContent = `${entries.length} rows`;
+      if (!entries.length) {
+        traceList.innerHTML = '<div class="muted">No chunk requests yet.</div>';
+        return;
+      }
+
+      entries.slice(0, 40).forEach((entry) => {
+        const row = document.createElement("div");
+        const chunk = document.createElement("strong");
+        const region = document.createElement("span");
+        const cache = document.createElement("span");
+        const bytes = document.createElement("span");
+        const time = document.createElement("span");
+        row.className = "trace-row";
+        chunk.textContent = `#${entry.chunk_id}`;
+        region.textContent = entry.region;
+        cache.textContent = entry.cache_hit ? "cache hit" : "origin fill";
+        cache.className = entry.cache_hit ? "ok" : "warn";
+        bytes.textContent = formatBytes(Number(entry.bytes_served || 0));
+        time.textContent = new Date(entry.requested_at).toLocaleTimeString();
+        row.append(chunk, region, cache, bytes, time);
+        traceList.appendChild(row);
+      });
+    }
+
+    async function loadMovies() {
+      state.movies = await getJson("/movies");
+      renderMovies();
+    }
+
+    async function loadStatus() {
+      const [west, east] = await Promise.all([
+        getJson("/west/cache-status").catch(() => null),
+        getJson("/east/cache-status").catch(() => null),
+      ]);
+      state.edgeStatus = { west, east };
+      renderMetrics();
+      renderNodes();
+    }
+
+    async function loadTrace() {
+      const ids = new Set(movieChunkIds());
+      const [west, east] = await Promise.all([
+        getJson("/west/access-log?limit=80").catch(() => []),
+        getJson("/east/access-log?limit=80").catch(() => []),
+      ]);
+      const rows = [...west, ...east]
+        .filter((entry) => !ids.size || ids.has(String(entry.chunk_id)))
+        .sort((a, b) => new Date(b.requested_at) - new Date(a.requested_at));
+      renderTrace(rows);
+    }
+
+    async function selectMovie(movieId) {
+      state.movieDetail = await getJson(`/movies/${movieId}`);
+      state.movie = state.movies.find((movie) => movie.id === movieId) || state.movieDetail;
+      renderMovies();
+      renderMetrics();
+      loadStream();
+      await Promise.all([loadStatus(), loadTrace()]);
+    }
+
+    function loadStream() {
+      if (!state.movie) {
+        return;
+      }
+
+      const source = `/manifest/${state.movie.id}?region=${state.region}`;
+      if (state.hls) {
+        state.hls.destroy();
+        state.hls = null;
+      }
+      video.removeAttribute("src");
+
+      if (window.Hls && Hls.isSupported()) {
+        state.hls = new Hls({
+          lowLatencyMode: false,
+          backBufferLength: 30,
+        });
+        state.hls.loadSource(source);
+        state.hls.attachMedia(video);
+      } else if (video.canPlayType("application/vnd.apple.mpegurl")) {
+        video.src = source;
+      }
+    }
+
+    async function uploadMovie(event) {
+      event.preventDefault();
+      uploadButton.disabled = true;
+      uploadStatus.textContent = "Uploading and transcoding...";
+      try {
+        const form = new FormData(uploadForm);
+        const response = await fetch("/upload", {
+          method: "POST",
+          body: form,
+        });
+        const payload = await response.json();
+        if (!response.ok) {
+          throw new Error(payload.detail || "Upload failed");
+        }
+        uploadStatus.textContent = `Movie ${payload.movie_id} is ready.`;
+        uploadForm.reset();
+        document.getElementById("release-year").value = "2026";
+        await loadMovies();
+        await selectMovie(payload.movie_id);
+      } catch (error) {
+        uploadStatus.textContent = error.message;
+      } finally {
+        uploadButton.disabled = false;
+      }
+    }
+
+    async function changeRegion(region) {
+      state.region = region;
+      renderRegionButtons();
+      renderMetrics();
+      if (state.movie) {
+        loadStream();
+        video.play().catch(() => {});
+      }
+      await Promise.all([loadStatus(), loadTrace()]);
+    }
+
+    function startPolling() {
+      if (state.timer) {
+        return;
+      }
+      state.timer = setInterval(() => {
+        Promise.all([loadStatus(), loadTrace()]).catch(() => {});
+      }, 2500);
+    }
+
+    uploadForm.addEventListener("submit", uploadMovie);
+    refreshButton.addEventListener("click", () => Promise.all([loadStatus(), loadTrace()]));
+    westButton.addEventListener("click", () => changeRegion("west"));
+    eastButton.addEventListener("click", () => changeRegion("east"));
+    video.addEventListener("play", startPolling);
+    video.addEventListener("playing", startPolling);
+
+    Promise.all([loadMovies(), loadStatus(), loadTrace()]).catch((error) => {
+      pageSubtitle.textContent = error.message;
+    });
+    startPolling();
+  </script>
+</body>
+</html>

@@ -139,3 +139,94 @@ Validation
 6. Switched to US-East, evicted movie 1 for US-East, requested a chunk, and confirmed the trace logged an Origin fallback row.
 7. Requested a following chunk after background cache fill and confirmed the trace logged a US-East edge row.
 8. Reset the active debug region back to US-West after validation.
+
+Realistic Multi-Container CDN Refactor - 2026-05-12
+---------------------------------------------------
+1. Replaced the old single cdn-api runtime in docker-compose.yml with independent services:
+   cdn-router, cdn-origin-api, cdn-edge-west-api, cdn-edge-east-api, and cdn-supervisor-api.
+2. Split the database containers into service-owned databases:
+   cdn-origin-db, cdn-edge-west-db, cdn-edge-east-db, and cdn-supervisor-db.
+3. Removed direct cross-service PostgreSQL access from the new API services. Edges fetch chunks from Origin over HTTP, and Supervisor polls edges over HTTP.
+4. Added Nginx as cdn-router on external port 80.
+5. Added static Nginx routes:
+   /west/ -> cdn-edge-west-api
+   /east/ -> cdn-edge-east-api
+6. Added query override support so requests can force routing with region=west or region=east.
+7. Added an Nginx reload sidecar process inside the router container on port 9000.
+8. Added a shared nginx-upstream-config volume so Supervisor can write /nginx-config/upstream.conf and Router can read it from /etc/nginx/conf.d/upstream.conf.
+9. Added Supervisor health checks that poll both edge APIs, write health_check rows, update node weights, rewrite Nginx upstream config, and POST to the router reload endpoint.
+10. Added isolated storage volumes:
+    origin-data -> /data on cdn-origin-api
+    edge-west-cache -> /cache on cdn-edge-west-api
+    edge-east-cache -> /cache on cdn-edge-east-api
+    nginx-upstream-config -> shared router/supervisor config
+11. Added edge latency simulation with LATENCY_MS:
+    west = 20 ms
+    east = 80 ms
+12. Added region identity with REGION=west and REGION=east.
+13. Added new service code under services/origin, services/edge, services/supervisor, and services/router.
+14. Added init-scripts/edge_extensions.sql for cache_record and access_log.
+15. Added init-scripts/supervisor_extensions.sql for node and health_check.
+16. Left existing init.sql, supervisor.sql, frontend files, and test files unchanged.
+17. Added a small demo origin chunk so curl http://localhost/west/chunk/1 works after startup without requiring a video upload.
+
+How to Run the Refactored CDN
+-----------------------------
+1. Open a terminal in the project folder:
+   C:\Users\Austin\Documents\cst363\CDNproject
+
+2. Build and start the new stack:
+   docker compose up -d --build
+
+3. If Docker reports old orphan containers from the previous architecture, they can be removed with:
+   docker compose up -d --build --remove-orphans
+
+4. If database init scripts need to rerun from a clean state, reset volumes first. This deletes local Docker volume data:
+   docker compose down -v
+   docker compose up -d --build
+
+5. Confirm the new containers are running:
+   docker compose ps cdn-origin-db cdn-origin-api cdn-edge-west-db cdn-edge-west-api cdn-edge-east-db cdn-edge-east-api cdn-supervisor-db cdn-supervisor-api cdn-router
+
+6. Request chunk 1 through the west edge:
+   curl http://localhost/west/chunk/1
+
+7. Request chunk 1 through the east edge:
+   curl http://localhost/east/chunk/1
+
+8. Request chunk 1 through the west edge again. The second west request should be served from the west cache:
+   curl http://localhost/west/chunk/1
+
+9. Check that west and east cache volumes are isolated:
+   docker compose exec cdn-edge-west-api ls /cache
+   docker compose exec cdn-edge-east-api ls /cache
+
+10. Check Supervisor health and routing:
+    curl http://localhost:8001/health
+    curl http://localhost:8001/routing
+
+11. Inspect the generated Nginx upstream config:
+    docker compose exec cdn-router cat /etc/nginx/conf.d/upstream.conf
+
+12. Measure the simulated latency difference:
+    curl -o NUL -w "west time=%{time_total}\n" http://localhost/west/chunk/1
+    curl -o NUL -w "east time=%{time_total}\n" http://localhost/east/chunk/1
+
+13. Test Supervisor-driven degradation handling:
+    docker compose stop cdn-edge-east-api
+    curl http://localhost:8001/health
+    docker compose exec cdn-router cat /etc/nginx/conf.d/upstream.conf
+    docker compose start cdn-edge-east-api
+    curl http://localhost:8001/health
+
+Validation
+----------
+1. Ran py -3 -m py_compile services\origin\main.py services\edge\main.py services\supervisor\main.py successfully.
+2. Ran docker compose config --quiet successfully.
+3. Ran docker compose up -d --build successfully.
+4. Verified http://localhost/west/chunk/1 and http://localhost/east/chunk/1 returned chunk bytes.
+5. Verified west logged a cache miss followed by cache hits in cdn-edge-west-db.access_log.
+6. Verified edge-west-cache and edge-east-cache are separate volumes.
+7. Verified Supervisor health returned both edge statuses.
+8. Verified east requests were measurably slower than west requests.
+9. Verified stopping east caused Supervisor to set east weight to 0 and reload Nginx.
